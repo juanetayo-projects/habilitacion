@@ -459,6 +459,12 @@ type CriterioCatalogo = {
   servicio: { nombre: string } | null
 }
 
+type PosicionCriterio = {
+  numero: number
+  numeral_servicio: string | null
+  anterior: { item: string | null; criterio: string; numeral_servicio: string } | null
+}
+
 const POR_PAGINA = 25
 
 // PostgREST corta cada respuesta en 1.000 filas — las tablas de criterios
@@ -535,6 +541,8 @@ function CriteriosCatalogoTab({ resolucion }: { resolucion: ResolucionKey }) {
   const [importando, setImportando] = useState(false)
   const [editando, setEditando] = useState<CriterioCatalogo | 'nuevo' | null>(null)
   const [eliminando, setEliminando] = useState<CriterioCatalogo | null>(null)
+  const [errorEliminar, setErrorEliminar] = useState('')
+  useEffect(() => setErrorEliminar(''), [eliminando])
 
   // El desplegable de filtro solo debe ofrecer servicios activos (pedido
   // 2026-09-03, punto 1) — salvo que el filtro ya seleccionado apunte a uno
@@ -754,7 +762,20 @@ function CriteriosCatalogoTab({ resolucion }: { resolucion: ResolucionKey }) {
 
   async function eliminar() {
     if (!eliminando) return
-    await supabase.from(cfg.tablaCriterios).delete().eq('id', eliminando.id)
+    // La función de la base elimina y corre hacia abajo los siguientes No.,
+    // para que la numeración no quede con huecos (migración 0024).
+    const { error } = await supabase.rpc('catalogo_eliminar_criterio', {
+      p_tabla: cfg.tablaCriterios,
+      p_id: eliminando.id,
+    })
+    if (error) {
+      setErrorEliminar(
+        error.code === '23503'
+          ? 'No se puede eliminar: este criterio ya tiene respuestas en alguna autoevaluación.'
+          : `No se pudo eliminar: ${error.message}`,
+      )
+      return
+    }
     setEliminando(null)
     cargar()
   }
@@ -1092,8 +1113,10 @@ function CriteriosCatalogoTab({ resolucion }: { resolucion: ResolucionKey }) {
 
       <Modal open={!!eliminando} onClose={() => setEliminando(null)} titulo="Eliminar criterio">
         <p className="mb-4 text-xs text-slate-600">
-          ¿Eliminar el criterio {eliminando?.numero}? Esta acción no se puede deshacer.
+          ¿Eliminar el criterio {eliminando?.numero}? Esta acción no se puede deshacer. Los criterios siguientes
+          bajarán un número para que la numeración quede continua.
         </p>
+        {errorEliminar && <p className="mb-3 rounded bg-red-50 px-3 py-2 text-xs text-red-700">{errorEliminar}</p>}
         <div className="flex gap-2">
           <Boton variante="secundario" onClick={() => setEliminando(null)} className="flex-1">
             Cancelar
@@ -1141,6 +1164,47 @@ function ModalEditarCriterioCatalogo({
   const [complejidad, setComplejidad] = useState('')
   const [modalidad, setModalidad] = useState('')
   const [guardando, setGuardando] = useState(false)
+  const [error, setError] = useState('')
+  const [posicion, setPosicion] = useState<PosicionCriterio | null>(null)
+  const [calculando, setCalculando] = useState(false)
+
+  // Numeral de servicio con el que se ubica el criterio: si no se cambia el
+  // Servicio se conserva el del registro (los del grupo universal de la
+  // Res.3100 usan sub-numerales 11.1.x); si no, el del Servicio elegido.
+  async function numeralDestino(): Promise<string | null> {
+    if (!servicioId) return null
+    if (registro && registro !== 'nuevo' && registro.servicio_id === servicioId) return registro.numeral_servicio
+    const { data: s } = await supabase.from(cfg.tablaServicios).select('numeral').eq('id', servicioId).single()
+    return s?.numeral ?? null
+  }
+
+  // Vista previa del No.: se recalcula al cambiar Servicio, Estándar o Ítem.
+  useEffect(() => {
+    if (!registro || !servicioId) {
+      setPosicion(null)
+      return
+    }
+    let vigente = true
+    setCalculando(true)
+    const t = setTimeout(async () => {
+      const { data, error: e } = await supabase.rpc('catalogo_posicion_criterio', {
+        p_tabla: cfg.tablaCriterios,
+        p_servicio_id: servicioId,
+        p_numeral: await numeralDestino(),
+        p_estandar: estandar || null,
+        p_item: item.trim() || null,
+        p_id: registro !== 'nuevo' ? registro.id : null,
+      })
+      if (!vigente) return
+      setPosicion(e ? null : (data as PosicionCriterio))
+      setCalculando(false)
+    }, 350)
+    return () => {
+      vigente = false
+      clearTimeout(t)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [registro, servicioId, estandar, item, cfg.tablaCriterios])
 
   useEffect(() => {
     if (registro && registro !== 'nuevo') {
@@ -1154,7 +1218,9 @@ function ModalEditarCriterioCatalogo({
       setEstandar(registro.estandar)
       setComplejidad(registro.complejidad)
       setModalidad(registro.modalidad ?? '')
+      setError('')
     } else if (registro === 'nuevo') {
+      setError('')
       setLlave('')
       setNumero('')
       setItem('')
@@ -1169,7 +1235,11 @@ function ModalEditarCriterioCatalogo({
   }, [registro, grupos, servicios])
 
   async function guardar() {
-    if (!criterio || !grupoId || !servicioId || !estandar || !complejidad) return
+    if (!criterio.trim() || !item.trim() || !grupoId || !servicioId || !estandar || !complejidad) {
+      setError('Completa Ítem, Criterio, Estándar y Complejidad: el Ítem se usa para ubicar el No. del criterio.')
+      return
+    }
+    setError('')
     setGuardando(true)
 
     // numeral_grupo/numeral_servicio se derivan del Grupo/Servicio elegidos,
@@ -1182,12 +1252,13 @@ function ModalEditarCriterioCatalogo({
     const mismoServicio = registro && registro !== 'nuevo' && registro.servicio_id === servicioId
     const numeralServicio = mismoServicio ? registro.numeral_servicio : s?.numeral ?? ''
 
+    // El No. (numero) no se envía: lo asigna la base según Servicio e Ítem y
+    // corre los criterios siguientes (migración 0024).
     const payload = {
-      llave: llave || `manual-${Date.now()}`,
-      numero: numero ? Number(numero) : 0,
-      item: item || null,
+      llave: esNuevo ? `${item.trim()};${criterio.trim()}` : llave,
+      item: item.trim(),
       pagina: pagina || null,
-      criterio,
+      criterio: criterio.trim(),
       [cfg.columnaGrupoId]: grupoId,
       [cfg.columnaServicioId]: servicioId,
       numeral_grupo: g?.numeral ?? '',
@@ -1197,15 +1268,44 @@ function ModalEditarCriterioCatalogo({
       modalidad: modalidad || null,
     }
 
+    let fallo: string | null = null
     if (esNuevo) {
-      await supabase.from(cfg.tablaCriterios).insert(payload)
+      const { error: e } = await supabase.rpc('catalogo_insertar_criterio', { p_tabla: cfg.tablaCriterios, p_datos: payload })
+      if (e) fallo = e.message
     } else if (registro) {
-      await supabase.from(cfg.tablaCriterios).update(payload).eq('id', registro.id)
+      const { data, error: e } = await supabase.from(cfg.tablaCriterios).update(payload).eq('id', registro.id).select('id')
+      if (e) fallo = e.message
+      else if (!data?.length) fallo = 'No se guardó ningún cambio (¿tienes permiso de administrador?).'
+      else {
+        const cambioUbicacion =
+          registro.item !== payload.item || registro.servicio_id !== servicioId || registro.estandar !== estandar
+        if (cambioUbicacion) {
+          const { error: e2 } = await supabase.rpc('catalogo_reubicar_criterio', { p_tabla: cfg.tablaCriterios, p_id: registro.id })
+          if (e2) fallo = `Se guardó, pero no se pudo reubicar el No.: ${e2.message}`
+        }
+      }
     }
     setGuardando(false)
+    if (fallo) {
+      setError(fallo)
+      return
+    }
     onGuardado()
     onClose()
   }
+
+  const numeroActual = registro && registro !== 'nuevo' ? registro.numero : null
+  const textoPosicion = !servicioId
+    ? ''
+    : calculando
+      ? 'Calculando posición…'
+      : !posicion
+        ? ''
+        : numeroActual === posicion.numero
+          ? 'Conserva su posición.'
+          : posicion.anterior
+            ? `Quedará después de: ${posicion.anterior.numeral_servicio} · ${posicion.anterior.criterio.slice(0, 90)}`
+            : 'Quedará como el primer criterio del catálogo.'
 
   return (
     <Modal
@@ -1217,8 +1317,13 @@ function ModalEditarCriterioCatalogo({
       <div className="flex flex-col gap-3">
         <div className="grid grid-cols-3 gap-3">
           <label className="text-xs">
-            <span className="mb-1 block font-medium text-slate-600">No. (numero)</span>
-            <input value={numero} onChange={(e) => setNumero(e.target.value)} className="campo" />
+            <span className="mb-1 block font-medium text-slate-600">No. (automático)</span>
+            <input
+              value={calculando ? '…' : posicion ? String(posicion.numero) : numero}
+              readOnly
+              title="Se calcula según el Servicio y el Ítem; los criterios siguientes se corren un número."
+              className="campo cursor-not-allowed bg-slate-50 text-slate-500"
+            />
           </label>
           <label className="text-xs">
             <span className="mb-1 block font-medium text-slate-600">Página</span>
@@ -1296,11 +1401,17 @@ function ModalEditarCriterioCatalogo({
             </select>
           </label>
         </div>
+        {textoPosicion && (
+          <p className="rounded bg-sky-50 px-3 py-2 text-xs text-sky-800">
+            <span className="font-semibold">No. {posicion && !calculando ? posicion.numero : '…'}</span> — {textoPosicion}
+          </p>
+        )}
+        {error && <p className="rounded bg-red-50 px-3 py-2 text-xs text-red-700">{error}</p>}
         <div className="mt-1 flex gap-2">
           <Boton variante="secundario" onClick={onClose} className="flex-1">
             Cancelar
           </Boton>
-          <Boton onClick={guardar} disabled={guardando} className="flex-1">
+          <Boton onClick={guardar} disabled={guardando || calculando} className="flex-1">
             {guardando ? 'Guardando…' : 'Guardar'}
           </Boton>
         </div>

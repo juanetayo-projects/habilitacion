@@ -527,9 +527,10 @@ export async function leerPlantillaCriterios(
     }
     if (id) {
       const actual = porId.get(id)!
-      const igual = (Object.keys(registro) as (keyof CriterioImportado)[]).every(
-        (k) => String(actual[k] ?? '') === String(registro[k] ?? ''),
-      )
+      // El No. no cuenta como cambio: lo asigna la app (numeración automática).
+      const igual = (Object.keys(registro) as (keyof CriterioImportado)[])
+        .filter((k) => k !== 'numero')
+        .every((k) => String(actual[k] ?? '') === String(registro[k] ?? ''))
       if (igual) res.sinCambios++
       else res.actualizados.push({ ...registro, id })
     } else {
@@ -539,9 +540,11 @@ export async function leerPlantillaCriterios(
   return res
 }
 
+// El No. (numero) del archivo se ignora: los criterios nuevos se insertan en
+// su posición según Servicio e Ítem y los editados se reubican, con las
+// funciones de la base que mantienen la numeración continua (migración 0024).
 export async function aplicarCriterios(cfg: ResolucionConfig, lectura: ResultadoLectura<CriterioImportado>) {
   const aFila = (c: CriterioImportado) => ({
-    numero: c.numero,
     item: c.item,
     pagina: c.pagina,
     criterio: c.criterio,
@@ -553,13 +556,16 @@ export async function aplicarCriterios(cfg: ResolucionConfig, lectura: Resultado
     complejidad: c.complejidad,
     modalidad: c.modalidad,
   })
-  const marca = Date.now()
-  for (let i = 0; i < lectura.nuevos.length; i += 500) {
-    const lote = lectura.nuevos.slice(i, i + 500).map((c, j) => ({ ...aFila(c), llave: `import-${marca}-${i + j}` }))
-    const { error } = await supabase.from(cfg.tablaCriterios).insert(lote)
-    if (error) throw new Error(`No se pudieron crear los criterios nuevos (desde el ${i + 1}): ${error.message}`)
+  for (const [i, c] of lectura.nuevos.entries()) {
+    const datos = { ...aFila(c), llave: `${c.item ?? ''};${c.criterio}` }
+    const { error } = await supabase.rpc('catalogo_insertar_criterio', { p_tabla: cfg.tablaCriterios, p_datos: datos })
+    if (error) throw new Error(`No se pudo crear el criterio nuevo #${i + 1} (${c.item ?? 's/ítem'}): ${error.message}`)
   }
   await actualizarEnLotes(cfg.tablaCriterios, lectura.actualizados.map((c) => ({ id: c.id, fila: aFila(c) })))
+  for (const c of lectura.actualizados) {
+    const { error } = await supabase.rpc('catalogo_reubicar_criterio', { p_tabla: cfg.tablaCriterios, p_id: c.id })
+    if (error) throw new Error(`Se actualizó, pero no se pudo reubicar el criterio ID ${c.id}: ${error.message}`)
+  }
 }
 
 // ---------- utilidades de BD ----------
