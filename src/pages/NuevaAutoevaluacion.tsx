@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { Check, X, MinusCircle, Loader2, ArrowLeft, FileDown } from 'lucide-react'
+import { Check, X, MinusCircle, Loader2, ArrowLeft, FileDown, Pencil } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../lib/auth'
 import { calcularAvance, type Avance, type Respuesta } from '../lib/calculos'
@@ -70,6 +70,17 @@ const COLOR_PROPIO = { badge: 'bg-teal-600', texto: 'text-teal-700', fondo: 'bg-
 type FiltroRespuestaValor = Respuesta | 'todos' | 'pendiente'
 type FiltroServicioValor = 'todos' | 'universal' | 'propio'
 type RespuestaLocal = { respuesta: Respuesta; observacion: string; respuestaId?: number }
+// Características de la auto-evaluación: lo que se diligencia al crearla.
+type Caracteristicas = {
+  empresaId: number | null
+  sedeId: number | null
+  periodicidadId: number | null
+  lugar: string
+  fecha: string
+  servicioResId: number | null
+  modalidadFiltro: string[]
+  complejidadFiltro: string[]
+}
 type Compromiso = {
   respuestaId: number
   descripcion_actividad: string
@@ -92,6 +103,7 @@ export default function NuevaAutoevaluacion() {
   const { id } = useParams()
   const navigate = useNavigate()
   const { perfil } = useAuth()
+  const esAdmin = perfil?.role === 'admin'
 
   const [cargandoInicial, setCargandoInicial] = useState(true)
   const [paso, setPaso] = useState<'resolucion' | 'cabecera' | 'responder' | 'cierre'>('resolucion')
@@ -131,6 +143,18 @@ export default function NuevaAutoevaluacion() {
     null,
   )
   const [verificandoDuplicado, setVerificandoDuplicado] = useState(false)
+  // Edición de las características de una auto-evaluación ya creada (pedido
+  // 2026-12-15): solo administrador. Guarda los valores originales para
+  // poder cancelar; null = no se está editando. La base de datos aplica la
+  // misma regla (migración 0025).
+  const [originales, setOriginales] = useState<Caracteristicas | null>(null)
+  const [guardandoCabecera, setGuardandoCabecera] = useState(false)
+  const [errorCabecera, setErrorCabecera] = useState('')
+  const [cambioPendiente, setCambioPendiente] = useState<{
+    criterios: Criterio[]
+    descartadas: { criterioId: number; respuestaId: number }[]
+    hayDuplicado: boolean
+  } | null>(null)
 
   const servicioSeleccionado = serviciosRes.find((s) => s.id === servicioResId)
 
@@ -228,12 +252,15 @@ export default function NuevaAutoevaluacion() {
     setServicioResId(servicioId)
     setModalidadFiltro([])
     setComplejidadFiltro([])
+    await cargarOpcionesFiltros(resolucion, servicioId)
+  }
 
+  async function cargarOpcionesFiltros(res: ResolucionKey, servicioId: number) {
     // Las opciones del filtro salen SOLO de los criterios propios del
     // servicio elegido (no de los universales "Todo los servicios") — los
     // universales igual se incluyen siempre al listar criterios (ver
     // buscarCriterios), pero no deben inflar las opciones del desplegable.
-    const cfg = RESOLUCIONES[resolucion]
+    const cfg = RESOLUCIONES[res]
     const { data } = await supabase
       .from(cfg.tablaCriterios)
       .select('modalidad, complejidad')
@@ -246,6 +273,12 @@ export default function NuevaAutoevaluacion() {
 
   async function buscarCriterios(res: ResolucionKey, servicioId: number, modalidad: string[], complejidad: string[]) {
     setCargandoCriterios(true)
+    const { criterios: lista } = await obtenerCriterios(res, servicioId, modalidad, complejidad)
+    setCriterios(lista)
+    setCargandoCriterios(false)
+  }
+
+  async function obtenerCriterios(res: ResolucionKey, servicioId: number, modalidad: string[], complejidad: string[]) {
     const cfg = RESOLUCIONES[res]
     const universalId = await obtenerServicioUniversalId(res)
     const columnas = 'id, numero, item, criterio, estandar, complejidad, modalidad, numeral_servicio'
@@ -270,27 +303,163 @@ export default function NuevaAutoevaluacion() {
       ? supabase.from(cfg.tablaCriterios).select(columnas).eq(cfg.columnaServicioId, universalId)
       : null
 
-    const [{ data: dataPropios }, universalesResp] = await Promise.all([
+    const [{ data: dataPropios, error: errorPropios }, universalesResp] = await Promise.all([
       propios,
       universales ?? Promise.resolve({ data: [] as Criterio[] }),
     ])
-    const dataUniversales = (universalesResp as { data: Criterio[] | null }).data ?? []
+    const { data: dataUniv, error: errorUniv } = universalesResp as { data: Criterio[] | null; error?: unknown }
+    const dataUniversales = dataUniv ?? []
+    const faltaUniversal = RESOLUCIONES[res].tieneUniversal !== false && !universalId
 
     const todos = [
       ...(dataPropios ?? []).map((c) => ({ ...c, esUniversal: false })),
       ...dataUniversales.map((c) => ({ ...c, esUniversal: true })),
     ].sort((a, b) => a.numero - b.numero)
-    setCriterios(todos)
-    setCargandoCriterios(false)
+    return { criterios: todos as Criterio[], error: !!errorPropios || !!errorUniv || faltaUniversal }
+  }
+
+  async function editarCaracteristicas() {
+    if (!esAdmin || !resolucion || !servicioResId) return
+    setErrorCabecera('')
+    setOriginales({
+      empresaId,
+      sedeId,
+      periodicidadId,
+      lugar,
+      fecha,
+      servicioResId,
+      modalidadFiltro,
+      complejidadFiltro,
+    })
+    setPaso('cabecera')
+    await cargarOpcionesFiltros(resolucion, servicioResId)
+  }
+
+  function cancelarEdicion() {
+    if (!originales) return
+    setEmpresaId(originales.empresaId)
+    setSedeId(originales.sedeId)
+    setPeriodicidadId(originales.periodicidadId)
+    setLugar(originales.lugar)
+    setFecha(originales.fecha)
+    setServicioResId(originales.servicioResId)
+    setModalidadFiltro(originales.modalidadFiltro)
+    setComplejidadFiltro(originales.complejidadFiltro)
+    setOriginales(null)
+    setPaso('responder')
+  }
+
+  // Cambiar Servicio/Modalidad/Complejidad cambia qué criterios aplican. Las
+  // respuestas a criterios que dejan de aplicar se descartan (si quedaran,
+  // inflarían el % de avance), siempre con confirmación previa.
+  async function revisarCambios() {
+    if (!esAdmin || !originales || !autoevaluacionId || !resolucion || !servicioResId) return
+    setErrorCabecera('')
+    setGuardandoCabecera(true)
+    const cfg = RESOLUCIONES[resolucion]
+    const igual = (a: string[], b: string[]) => [...a].sort().join('|') === [...b].sort().join('|')
+    const cambianCriterios =
+      servicioResId !== originales.servicioResId ||
+      !igual(modalidadFiltro, originales.modalidadFiltro) ||
+      !igual(complejidadFiltro, originales.complejidadFiltro)
+
+    let nuevos = criterios
+    let descartadas: { criterioId: number; respuestaId: number }[] = []
+    if (cambianCriterios) {
+      const res = await obtenerCriterios(resolucion, servicioResId, modalidadFiltro, complejidadFiltro)
+      // Con una lista incompleta se descartarían respuestas válidas.
+      if (res.error) {
+        setGuardandoCabecera(false)
+        setErrorCabecera('No se pudieron consultar los criterios. No se guardó ningún cambio; intenta de nuevo.')
+        return
+      }
+      nuevos = res.criterios
+      const vigentes = new Set(nuevos.map((c) => c.id))
+      descartadas = Object.entries(respuestas)
+        .filter(([critId, r]) => r.respuestaId && !vigentes.has(Number(critId)))
+        .map(([critId, r]) => ({ criterioId: Number(critId), respuestaId: r.respuestaId! }))
+    }
+
+    let hayDuplicado = false
+    if (
+      empresaId !== originales.empresaId ||
+      sedeId !== originales.sedeId ||
+      servicioResId !== originales.servicioResId
+    ) {
+      const { data: otras } = await supabase
+        .from('autoevaluaciones')
+        .select('id')
+        .eq('empresa_id', empresaId!)
+        .eq('sede_id', sedeId!)
+        .eq('resolucion', resolucion)
+        .eq(cfg.columnaServicioId, servicioResId)
+        .neq('id', autoevaluacionId)
+        .limit(1)
+      hayDuplicado = (otras ?? []).length > 0
+    }
+
+    setGuardandoCabecera(false)
+    const cambio = { criterios: nuevos, descartadas, hayDuplicado }
+    if (descartadas.length > 0 || hayDuplicado) setCambioPendiente(cambio)
+    else await guardarCaracteristicas(cambio)
+  }
+
+  async function guardarCaracteristicas(cambio: NonNullable<typeof cambioPendiente>) {
+    if (!esAdmin || !autoevaluacionId || !resolucion) return
+    const cfg = RESOLUCIONES[resolucion]
+    setCambioPendiente(null)
+    setGuardandoCabecera(true)
+    const { data, error } = await supabase
+      .from('autoevaluaciones')
+      .update({
+        empresa_id: empresaId,
+        sede_id: sedeId,
+        periodicidad_id: periodicidadId,
+        lugar,
+        fecha,
+        [cfg.columnaServicioId]: servicioResId,
+        modalidad_filtro: modalidadFiltro.length ? modalidadFiltro : null,
+        complejidad_filtro: complejidadFiltro.length ? complejidadFiltro : null,
+      })
+      .eq('id', autoevaluacionId)
+      .select('id')
+    // Un update bloqueado por RLS no devuelve error: afecta 0 filas.
+    if (error || !data?.length) {
+      setGuardandoCabecera(false)
+      setErrorCabecera(`No se guardaron los cambios. ${error?.message ?? 'No tienes permiso para modificar este registro.'}`)
+      return
+    }
+    if (cambio.descartadas.length > 0) {
+      const { error: errorResp } = await supabase
+        .from('autoevaluaciones_respuestas')
+        .delete()
+        .eq('autoevaluacion_id', autoevaluacionId)
+        .in(
+          'id',
+          cambio.descartadas.map((d) => d.respuestaId),
+        )
+      if (errorResp) {
+        setGuardandoCabecera(false)
+        setErrorCabecera(
+          'Las características se guardaron, pero no se pudieron retirar las respuestas que ya no aplican. Pulsa Guardar cambios de nuevo.',
+        )
+        return
+      }
+      setRespuestas((prev) => {
+        const siguiente = { ...prev }
+        for (const d of cambio.descartadas) delete siguiente[d.criterioId]
+        return siguiente
+      })
+    }
+    setCriterios(cambio.criterios)
+    setGuardandoCabecera(false)
+    setOriginales(null)
+    setPaso('responder')
   }
 
   async function iniciar() {
     if (!resolucion || !empresaId || !sedeId || !periodicidadId || !servicioResId || !perfil) return
-    if (autoevaluacionId) {
-      await buscarCriterios(resolucion, servicioResId, modalidadFiltro, complejidadFiltro)
-      setPaso('responder')
-      return
-    }
+    if (autoevaluacionId) return
 
     // Antes de crear una nueva, verificar si ya existe una auto-evaluación
     // con la misma Empresa+Sede+Servicio+Resolución (borrador o finalizada).
@@ -371,44 +540,6 @@ export default function NuevaAutoevaluacion() {
       ...prev,
       [criterioId]: { respuesta, observacion, respuestaId: data.id },
     }))
-
-    await replicarRespuestaEnEstandar(criterioId, respuesta)
-  }
-
-  // Al responder la PRIMERA pregunta de un Estándar, replica esa misma
-  // respuesta a las demás preguntas del mismo Estándar que sigan pendientes
-  // (punto 6 del pedido 2026-08-28) — el encuestador puede cambiar cualquiera
-  // de las autocompletadas después, así que solo toca las que aún no tienen
-  // respuesta propia (nunca sobrescribe una respuesta ya dada a mano).
-  async function replicarRespuestaEnEstandar(criterioId: number, respuesta: Respuesta) {
-    const criterio = criterios.find((c) => c.id === criterioId)
-    if (!criterio || !autoevaluacionId || !resolucion) return
-    const cfg = RESOLUCIONES[resolucion]
-    const grupo = grupos.find((g) => g.clave === criterio.estandar)
-    if (!grupo || grupo.items[0]?.id !== criterioId) return
-
-    const pendientes = grupo.items.filter((c) => c.id !== criterioId && !respuestas[c.id]?.respuesta)
-    if (pendientes.length === 0) return
-
-    const filas = pendientes.map((c) => ({
-      autoevaluacion_id: autoevaluacionId,
-      [cfg.columnaCriterioRespuesta]: c.id,
-      respuesta,
-      observacion: '',
-    }))
-    const { data, error } = await supabase
-      .from('autoevaluaciones_respuestas')
-      .upsert(filas, { onConflict: `autoevaluacion_id,${cfg.columnaCriterioRespuesta}` })
-      .select()
-    if (error || !data) return
-    setRespuestas((prev) => {
-      const siguiente = { ...prev }
-      for (const fila of data) {
-        const critId = (fila as Record<string, unknown>)[cfg.columnaCriterioRespuesta] as number
-        siguiente[critId] = { respuesta: fila.respuesta, observacion: fila.observacion ?? '', respuestaId: fila.id }
-      }
-      return siguiente
-    })
   }
 
   async function guardarObservacion(criterioId: number, observacion: string) {
@@ -657,9 +788,13 @@ export default function NuevaAutoevaluacion() {
 
   if (paso === 'cabecera') {
     const cfgSeleccionada = resolucion ? RESOLUCIONES[resolucion] : null
+    const editando = !!originales
+    // En una finalizada no se toca lo que define los criterios: quedaría
+    // cerrada con preguntas sin responder.
+    const criteriosBloqueados = editando && estado === 'finalizada'
     return (
       <div>
-        <PageHeader titulo={`Nueva auto-evaluación — ${cfgSeleccionada?.labelCorto ?? ''}`} />
+        <PageHeader titulo={`${editando ? 'Editar características' : 'Nueva auto-evaluación'} — ${cfgSeleccionada?.labelCorto ?? ''}`} />
         <Card className="mx-auto max-w-2xl p-4">
           {/* En la pantalla de selección de resolución las imágenes ya
               cumplieron su función (identificar visualmente cada
@@ -675,12 +810,20 @@ export default function NuevaAutoevaluacion() {
               {cfgSeleccionada?.label}
             </div>
           </div>
-          <button
-            onClick={() => setPaso('resolucion')}
-            className="mb-2 text-xs font-medium text-azul2 hover:underline"
-          >
-            ‹ Cambiar resolución
-          </button>
+          {!editando && (
+            <button
+              onClick={() => setPaso('resolucion')}
+              className="mb-2 text-xs font-medium text-azul2 hover:underline"
+            >
+              ‹ Cambiar resolución
+            </button>
+          )}
+          {criteriosBloqueados && (
+            <p className="mb-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">
+              La auto-evaluación está finalizada: Servicio, Modalidad y Complejidad no se pueden cambiar porque definen
+              las preguntas ya respondidas.
+            </p>
+          )}
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
             <Campo label="Empresa">
               <select
@@ -732,6 +875,7 @@ export default function NuevaAutoevaluacion() {
               <select
                 value={servicioResId ?? ''}
                 onChange={(e) => alSeleccionarServicio(Number(e.target.value))}
+                disabled={criteriosBloqueados}
                 className="campo py-1.5"
               >
                 <option value="">Selecciona…</option>
@@ -756,25 +900,84 @@ export default function NuevaAutoevaluacion() {
               </Campo>
             )}
             <Campo label="Modalidad" className="sm:col-span-2">
-              <SelectorMultiple opciones={modalidades} seleccionados={modalidadFiltro} onCambiar={setModalidadFiltro} />
+              {criteriosBloqueados ? (
+                <div className="campo bg-slate-50 py-1.5 text-slate-500">{modalidadFiltro.join(', ') || 'Todas'}</div>
+              ) : (
+                <SelectorMultiple opciones={modalidades} seleccionados={modalidadFiltro} onCambiar={setModalidadFiltro} />
+              )}
             </Campo>
             <Campo label="Complejidad" className="sm:col-span-2">
-              <SelectorMultiple opciones={complejidades} seleccionados={complejidadFiltro} onCambiar={setComplejidadFiltro} />
+              {criteriosBloqueados ? (
+                <div className="campo bg-slate-50 py-1.5 text-slate-500">{complejidadFiltro.join(', ') || 'Todas'}</div>
+              ) : (
+                <SelectorMultiple opciones={complejidades} seleccionados={complejidadFiltro} onCambiar={setComplejidadFiltro} />
+              )}
             </Campo>
           </div>
+          {errorCabecera && (
+            <p role="alert" className="mt-3 rounded-lg bg-red-50 px-3 py-2 text-xs text-red-700">
+              {errorCabecera}
+            </p>
+          )}
           <div className="mt-4 flex gap-2">
-            <Boton variante="secundario" onClick={() => navigate('/')} className="flex-1">
+            <Boton
+              variante="secundario"
+              onClick={editando ? cancelarEdicion : () => navigate('/')}
+              disabled={guardandoCabecera}
+              className="flex-1"
+            >
               Cancelar
             </Boton>
             <Boton
-              onClick={iniciar}
-              disabled={!empresaId || !sedeId || !periodicidadId || !servicioResId || verificandoDuplicado}
+              onClick={editando ? revisarCambios : iniciar}
+              disabled={
+                !empresaId ||
+                !sedeId ||
+                !periodicidadId ||
+                !servicioResId ||
+                !fecha ||
+                verificandoDuplicado ||
+                guardandoCabecera
+              }
               className="flex-1"
             >
-              {verificandoDuplicado ? 'Verificando…' : 'Continuar'}
+              {editando
+                ? guardandoCabecera
+                  ? 'Guardando…'
+                  : 'Guardar cambios'
+                : verificandoDuplicado
+                  ? 'Verificando…'
+                  : 'Continuar'}
             </Boton>
           </div>
         </Card>
+
+        <Modal open={!!cambioPendiente} onClose={() => setCambioPendiente(null)} titulo="Confirmar cambios">
+          {cambioPendiente?.hayDuplicado && (
+            <p className="mb-3 text-xs text-slate-600">
+              Ya existe otra auto-evaluación para este mismo Servicio, Sede y Empresa.
+            </p>
+          )}
+          {!!cambioPendiente?.descartadas.length && (
+            <p className="mb-3 text-xs text-slate-600">
+              Con las nuevas características dejan de aplicar{' '}
+              <strong>{cambioPendiente.descartadas.length} preguntas ya respondidas</strong>. Sus respuestas y
+              observaciones se eliminarán y no se pueden recuperar.
+            </p>
+          )}
+          <div className="flex gap-2">
+            <Boton variante="secundario" onClick={() => setCambioPendiente(null)} className="flex-1">
+              Volver
+            </Boton>
+            <Boton
+              variante={cambioPendiente?.descartadas.length ? 'peligro' : 'primario'}
+              onClick={() => cambioPendiente && guardarCaracteristicas(cambioPendiente)}
+              className="flex-1"
+            >
+              {cambioPendiente?.descartadas.length ? 'Guardar y eliminar respuestas' : 'Guardar de todas formas'}
+            </Boton>
+          </div>
+        </Modal>
 
         <Modal
           open={!!duplicado}
@@ -1112,6 +1315,16 @@ export default function NuevaAutoevaluacion() {
               <FilaEtiqueta etiqueta="Modalidad" valor={modalidadFiltro.length ? modalidadFiltro.join(', ') : 'Todas'} tono="bg-amber-50" />
               <FilaEtiqueta etiqueta="Complejidad" valor={complejidadFiltro.length ? complejidadFiltro.join(', ') : 'Todas'} tono="bg-amber-50/60" />
             </div>
+            {esAdmin && (
+              <button
+                type="button"
+                onClick={editarCaracteristicas}
+                disabled={cargandoCriterios}
+                className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-lg border border-azul/20 bg-white px-3 py-1.5 text-xs font-medium text-azul transition-colors hover:bg-sky-50 disabled:opacity-50"
+              >
+                <Pencil size={13} /> Editar características
+              </button>
+            )}
 
             <div className="mt-3 border-t border-azul/10 pt-3">
               <span className="mb-1 block text-[11px] font-semibold uppercase tracking-wide text-slate-500">
