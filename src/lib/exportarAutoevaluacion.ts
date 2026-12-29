@@ -50,7 +50,7 @@ export async function exportarAutoevaluacionExcel(params: {
   estado: 'borrador' | 'finalizada'
   pctCumple: number
   pctNoCumple: number
-  pctNoAplica: number
+  noAplica: number
   diligenciados: number
   total: number
   grupos: GrupoExport[]
@@ -112,7 +112,7 @@ export async function exportarAutoevaluacionExcel(params: {
     ['Estado', params.estado === 'finalizada' ? 'Finalizada' : 'Borrador'],
     [
       'Avance',
-      `${params.diligenciados}/${params.total} — Cumple ${params.pctCumple}% · No Cumple ${params.pctNoCumple}% · No Aplica ${params.pctNoAplica}%`,
+      `${params.diligenciados}/${params.total} — Cumple ${params.pctCumple}% · No Cumple ${params.pctNoCumple}% (sin contar ${params.noAplica} No Aplica)`,
     ],
   ]
   let fila = 5

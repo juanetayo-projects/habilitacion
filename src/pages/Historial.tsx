@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { ShieldCheck, Trash2, X, FileWarning, Paperclip } from 'lucide-react'
+import { Copy, ShieldCheck, Trash2, X, FileWarning, Paperclip } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../lib/auth'
 import { Badge, Boton, Card, FilterBar, Modal, PageHeader, Spinner } from '../components/ui/ui'
+import ModalClonar from '../components/autoevaluacion/ModalClonar'
 import { RESOLUCIONES, RESOLUCION_KEYS, type ResolucionKey } from '../domain/resoluciones'
 
 type Fila = {
@@ -102,6 +103,7 @@ export default function Historial() {
   const [filtroResolucion, setFiltroResolucion] = useState<'todas' | ResolucionKey>('todas')
   const [busqueda, setBusqueda] = useState('')
   const [eliminando, setEliminando] = useState<Fila | null>(null)
+  const [clonando, setClonando] = useState<Fila | null>(null)
   const [sinNovedades, setSinNovedades] = useState(false)
   const [borrando, setBorrando] = useState(false)
   const [habilitando, setHabilitando] = useState<Fila | null>(null)
@@ -315,7 +317,7 @@ export default function Historial() {
               <tbody className="divide-y divide-slate-100">
                 {filtradas.map((f) => (
                   <tr key={f.id} className="hover:bg-slate-50">
-                    <td className="cursor-pointer py-1 pr-3" onClick={() => navigate(`/nueva/${f.id}`)}>
+                    <td className="cursor-pointer whitespace-nowrap py-1 pr-3" onClick={() => navigate(`/nueva/${f.id}`)}>
                       {f.fecha}
                     </td>
                     <td className="cursor-pointer py-1 pr-3" onClick={() => navigate(`/nueva/${f.id}`)}>
@@ -330,7 +332,7 @@ export default function Historial() {
                     <td className="cursor-pointer py-1 pr-3" onClick={() => navigate(`/nueva/${f.id}`)}>
                       {f.sede?.nombre ?? '—'}
                     </td>
-                    <td className="cursor-pointer py-1 pr-3" onClick={() => navigate(`/nueva/${f.id}`)}>
+                    <td className="cursor-pointer whitespace-nowrap py-1 pr-3" onClick={() => navigate(`/nueva/${f.id}`)}>
                       {f.usuario?.nombre ?? '—'}
                     </td>
                     <td className="cursor-pointer py-1 pr-3" onClick={() => navigate(`/nueva/${f.id}`)}>
@@ -353,6 +355,17 @@ export default function Historial() {
                         >
                           {f.estado === 'finalizada' ? 'Ver' : 'Continuar'}
                         </button>
+                        {/* Sin criterios universales (ISO 9001) no hay respuestas que arrastrar. */}
+                        {RESOLUCIONES[f.resolucion].tieneUniversal !== false && (
+                          <button
+                            onClick={() => setClonando(f)}
+                            title="Clonar"
+                            aria-label="Clonar"
+                            className="text-azul2 hover:text-azul"
+                          >
+                            <Copy size={15} />
+                          </button>
+                        )}
                         <button
                           onClick={() => {
                             const habilitacionId = f.habilitacion_novedades?.id
@@ -524,6 +537,17 @@ export default function Historial() {
           </Boton>
         </div>
       </Modal>
+
+      {clonando && (
+        <ModalClonar
+          origenId={clonando.id}
+          onClose={() => {
+            setClonando(null)
+            cargar()
+          }}
+          onClonada={(id) => navigate(`/nueva/${id}`)}
+        />
+      )}
 
       <Modal open={!!eliminando} onClose={() => setEliminando(null)} titulo="Eliminar auto-evaluación">
         <p className="mb-4 text-xs text-slate-600">

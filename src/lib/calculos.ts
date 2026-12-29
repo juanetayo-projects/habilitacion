@@ -9,11 +9,11 @@ export type Avance = {
   noAplica: number
   pctCumple: number
   pctNoCumple: number
-  pctNoAplica: number
 }
 
-// % Cumple = Cumple / Total de preguntas (incluye "No Aplica" en el
-// denominador — confirmado con el cliente, sección 5.3 del doc).
+// % Cumple = Cumple / (Total de preguntas - No Aplica). Los "No Aplica" no
+// cuentan en el porcentaje (pedido 2026-12-29); las pendientes sí, así que el
+// resultado solo es definitivo con todo diligenciado.
 export function calcularAvance(totalCriterios: number, respuestas: Record<number, Respuesta>): Avance {
   const valores = Object.values(respuestas)
   const cumple = valores.filter((r) => r === 'cumple').length
@@ -21,7 +21,8 @@ export function calcularAvance(totalCriterios: number, respuestas: Record<number
   const noAplica = valores.filter((r) => r === 'no_aplica').length
   const diligenciados = cumple + noCumple + noAplica
   const total = totalCriterios
-  const pct = (n: number) => (total > 0 ? Math.round((n / total) * 100) : 0)
+  const aplicables = total - noAplica
+  const pct = (n: number) => (aplicables > 0 ? Math.round((n / aplicables) * 100) : 0)
   return {
     total,
     diligenciados,
@@ -31,6 +32,5 @@ export function calcularAvance(totalCriterios: number, respuestas: Record<number
     noAplica,
     pctCumple: pct(cumple),
     pctNoCumple: pct(noCumple),
-    pctNoAplica: pct(noAplica),
   }
 }
