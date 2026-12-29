@@ -111,6 +111,7 @@ export default function NuevaAutoevaluacion() {
   const [compromisos, setCompromisos] = useState<Record<number, Compromiso>>({})
   const [enviandoCierre, setEnviandoCierre] = useState(false)
   const [exportando, setExportando] = useState(false)
+  const [errorExportar, setErrorExportar] = useState('')
   const [confirmarSalir, setConfirmarSalir] = useState(false)
   const [duplicado, setDuplicado] = useState<{ id: string; estado: 'borrador' | 'finalizada'; fecha: string } | null>(
     null,
@@ -619,6 +620,7 @@ export default function NuevaAutoevaluacion() {
   }
 
   async function exportarExcel() {
+    setErrorExportar('')
     setExportando(true)
     try {
       const { exportarAutoevaluacionExcel } = await import('../lib/exportarAutoevaluacion')
@@ -632,17 +634,13 @@ export default function NuevaAutoevaluacion() {
         modalidad: modalidadFiltro.length ? modalidadFiltro.join(', ') : 'Todas',
         complejidad: complejidadFiltro.length ? complejidadFiltro.join(', ') : 'Todas',
         estado,
-        pctCumple: avance.pctCumple,
-        pctNoCumple: avance.pctNoCumple,
-        noAplica: avance.noAplica,
-        diligenciados: avance.diligenciados,
-        total: avance.total,
         resolucion: resolucion ? RESOLUCIONES[resolucion].label : '',
         bloques: bloques.map((b) => ({
-          titulo: b.titulo && `${b.numeral}  ${b.titulo}`,
+          numeral: b.numeral,
+          titulo: b.titulo,
           grupos: b.grupos.map((g) => ({
             estandar: g.estandar,
-            titulo: b.titulo ? `${g.numero}  ${g.estandar}` : g.estandar,
+            numero: g.numero,
             items: g.items.map((c) => ({
               numeroMostrado: numeroMostrado(c),
               criterio: c.criterio,
@@ -653,6 +651,10 @@ export default function NuevaAutoevaluacion() {
         })),
         logoUrl: `${import.meta.env.BASE_URL}images/logo_cacsb2.png`,
       })
+    } catch (e) {
+      // Si falló la carga del módulo, AvisoVersion ya muestra el mensaje.
+      const mensaje = e instanceof Error ? e.message : String(e)
+      if (!/dynamically imported module|module script/i.test(mensaje)) setErrorExportar(mensaje)
     } finally {
       setExportando(false)
     }
@@ -1064,6 +1066,13 @@ export default function NuevaAutoevaluacion() {
           {exportando ? 'Exportando…' : 'Exportar Excel'}
         </button>
       </div>
+
+      <Modal open={!!errorExportar} onClose={() => setErrorExportar('')} titulo="No se pudo generar el Excel">
+        <p className="mb-4 text-xs text-slate-600">Vuelve a intentarlo. Detalle: {errorExportar}</p>
+        <Boton onClick={() => setErrorExportar('')} className="w-full">
+          Entendido
+        </Boton>
+      </Modal>
 
       <Modal open={confirmarSalir} onClose={() => setConfirmarSalir(false)} titulo="Salir de la auto-evaluación">
         <p className="mb-4 text-xs text-slate-600">

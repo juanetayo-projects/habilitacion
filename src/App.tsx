@@ -1,6 +1,7 @@
 import type { ReactElement } from 'react'
 import { HashRouter, Navigate, Route, Routes } from 'react-router-dom'
 import { AuthProvider, useAuth } from './lib/auth'
+import AvisoVersion from './components/layout/AvisoVersion'
 import Layout from './components/layout/Layout'
 import Login from './pages/Login'
 import ResetPassword from './pages/ResetPassword'
@@ -29,6 +30,7 @@ function Protegido({ children }: { children: ReactElement }) {
 export default function App() {
   return (
     <AuthProvider>
+      <AvisoVersion />
       <HashRouter>
         <Routes>
           <Route
