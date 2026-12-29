@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react'
+import { Fragment, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Copy, ShieldCheck, Trash2, X, FileWarning, Paperclip } from 'lucide-react'
+import { Copy, FileDown, ListChecks, ShieldCheck, Trash2, X, FileWarning, Paperclip } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../lib/auth'
 import { Badge, Boton, Card, FilterBar, Modal, PageHeader, Spinner } from '../components/ui/ui'
@@ -19,6 +19,8 @@ type Fila = {
   servicio_iso9001: { nombre: string } | null
   usuario: { nombre: string } | null
   sede: { nombre: string } | null
+  empresa: { nombre: string } | null
+  proceso: { id: string; codigo: string }
   // PostgREST devuelve un objeto (no arreglo) porque autoevaluacion_id es
   // unique en habilitaciones_novedades (relación a-uno detectada por FK).
   habilitacion_novedades: { id: string } | null
@@ -105,6 +107,8 @@ export default function Historial() {
   const [eliminando, setEliminando] = useState<Fila | null>(null)
   const [clonando, setClonando] = useState<Fila | null>(null)
   const [sinNovedades, setSinNovedades] = useState(false)
+  const [exportando, setExportando] = useState('')
+  const [errorExportar, setErrorExportar] = useState('')
   const [borrando, setBorrando] = useState(false)
   const [habilitando, setHabilitando] = useState<Fila | null>(null)
   const [guardandoHabilitar, setGuardandoHabilitar] = useState(false)
@@ -134,7 +138,7 @@ export default function Historial() {
     const { data } = await supabase
       .from('autoevaluaciones')
       .select(
-        'id, fecha, estado, habilitada, lugar, resolucion, servicio_res1732:servicios_res1732(nombre), servicio_res3100:servicios_res3100(nombre), servicio_iso9001:servicios_iso9001(nombre), usuario:profiles(nombre), sede:sedes(nombre), habilitacion_novedades:habilitaciones_novedades(id)',
+        'id, fecha, estado, habilitada, lugar, resolucion, servicio_res1732:servicios_res1732(nombre), servicio_res3100:servicios_res3100(nombre), servicio_iso9001:servicios_iso9001(nombre), usuario:profiles(nombre), sede:sedes(nombre), empresa:empresas(nombre), proceso:autoevaluaciones_procesos(id, codigo), habilitacion_novedades:habilitaciones_novedades(id)',
       )
       .order('creado_en', { ascending: false })
     setFilas((data as unknown as Fila[]) ?? [])
@@ -250,9 +254,28 @@ export default function Historial() {
   const filtradas = filas.filter((f) => {
     if (filtroEstado !== 'todos' && f.estado !== filtroEstado) return false
     if (filtroResolucion !== 'todas' && f.resolucion !== filtroResolucion) return false
-    if (busqueda && !nombreServicio(f).toLowerCase().includes(busqueda.toLowerCase())) return false
+    if (busqueda && !`${f.proceso.codigo} ${nombreServicio(f)}`.toLowerCase().includes(busqueda.toLowerCase())) return false
     return true
   })
+  // Una autoevaluación (código AE-…) agrupa varios servicios.
+  const grupos = Array.from(new Set(filtradas.map((f) => f.proceso.id))).map((id) => {
+    const servicios = filtradas.filter((f) => f.proceso.id === id)
+    return { id, cabecera: servicios[0], servicios, total: filas.filter((f) => f.proceso.id === id).length }
+  })
+
+  async function exportar(procesoId: string) {
+    setExportando(procesoId)
+    try {
+      const { exportarProcesoExcel } = await import('../lib/exportarProceso')
+      await exportarProcesoExcel(procesoId)
+    } catch (e) {
+      // Si falló la carga del módulo, AvisoVersion ya muestra el mensaje.
+      const mensaje = e instanceof Error ? e.message : String(e)
+      if (!/dynamically imported module|module script/i.test(mensaje)) setErrorExportar(mensaje)
+    } finally {
+      setExportando('')
+    }
+  }
 
   return (
     <div>
@@ -260,7 +283,7 @@ export default function Historial() {
 
       <FilterBar sticky className="top-0">
         <label className="text-xs">
-          <span className="mb-1 block font-medium text-slate-600">Buscar servicio</span>
+          <span className="mb-1 block font-medium text-slate-600">Buscar código o servicio</span>
           <input value={busqueda} onChange={(e) => setBusqueda(e.target.value)} className="campo" />
         </label>
         <label className="text-xs">
@@ -304,10 +327,8 @@ export default function Historial() {
             <table className="w-full text-xs">
               <thead>
                 <tr className="bg-azul text-left text-white">
-                  <th className="py-1 pr-3">Fecha</th>
-                  <th className="py-1 pr-3">Resolución</th>
+                  <th className="py-1 pl-3 pr-3">Fecha</th>
                   <th className="py-1 pr-3">Servicio</th>
-                  <th className="py-1 pr-3">Sede</th>
                   <th className="py-1 pr-3">Usuario</th>
                   <th className="py-1 pr-3">Estado</th>
                   <th className="py-1 pr-3">Habilitada</th>
@@ -315,22 +336,46 @@ export default function Historial() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {filtradas.map((f) => (
-                  <tr key={f.id} className="hover:bg-slate-50">
-                    <td className="cursor-pointer whitespace-nowrap py-1 pr-3" onClick={() => navigate(`/nueva/${f.id}`)}>
-                      {f.fecha}
+                {grupos.map((g) => (
+                  <Fragment key={g.id}>
+                  <tr className="border-t-2 border-slate-300 bg-sky-50">
+                    <td colSpan={6} className="px-3 py-2">
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-600">
+                        <span className="text-sm font-bold text-azul">{g.cabecera.proceso.codigo}</span>
+                        <Badge tono="info">{RESOLUCIONES[g.cabecera.resolucion].labelCorto}</Badge>
+                        <span>
+                          {g.cabecera.empresa?.nombre ?? '—'} · Sede {g.cabecera.sede?.nombre ?? '—'} ·{' '}
+                          {g.servicios.length === g.total ? g.total : `${g.servicios.length} de ${g.total}`}{' '}
+                          {g.total === 1 ? 'servicio' : 'servicios'}
+                        </span>
+                        <span className="ml-auto flex gap-4">
+                          <button
+                            onClick={() => navigate(`/seguimiento/${g.id}`)}
+                            className="flex items-center gap-1 font-medium text-azul2 hover:underline"
+                          >
+                            <ListChecks size={14} /> Seguimiento
+                          </button>
+                          <button
+                            onClick={() => exportar(g.id)}
+                            disabled={!!exportando}
+                            className="flex items-center gap-1 font-medium text-azul2 hover:underline disabled:opacity-50"
+                          >
+                            <FileDown size={14} /> {exportando === g.id ? 'Exportando…' : 'Excel consolidado'}
+                          </button>
+                        </span>
+                      </div>
                     </td>
-                    <td className="cursor-pointer py-1 pr-3" onClick={() => navigate(`/nueva/${f.id}`)}>
-                      <Badge tono="info">{RESOLUCIONES[f.resolucion].labelCorto}</Badge>
+                  </tr>
+                  {g.servicios.map((f) => (
+                  <tr key={f.id} className="hover:bg-slate-50">
+                    <td className="cursor-pointer whitespace-nowrap py-1 pl-3 pr-3" onClick={() => navigate(`/nueva/${f.id}`)}>
+                      {f.fecha}
                     </td>
                     <td
                       className="cursor-pointer py-1 pr-3 font-medium text-slate-700"
                       onClick={() => navigate(`/nueva/${f.id}`)}
                     >
                       {nombreServicio(f)}
-                    </td>
-                    <td className="cursor-pointer py-1 pr-3" onClick={() => navigate(`/nueva/${f.id}`)}>
-                      {f.sede?.nombre ?? '—'}
                     </td>
                     <td className="cursor-pointer whitespace-nowrap py-1 pr-3" onClick={() => navigate(`/nueva/${f.id}`)}>
                       {f.usuario?.nombre ?? '—'}
@@ -413,6 +458,8 @@ export default function Historial() {
                       </div>
                     </td>
                   </tr>
+                  ))}
+                  </Fragment>
                 ))}
               </tbody>
             </table>
@@ -552,8 +599,8 @@ export default function Historial() {
       <Modal open={!!eliminando} onClose={() => setEliminando(null)} titulo="Eliminar auto-evaluación">
         <p className="mb-4 text-xs text-slate-600">
           ¿Eliminar la auto-evaluación de <strong>{eliminando && nombreServicio(eliminando)}</strong> del{' '}
-          {eliminando?.fecha}? Se borrarán también sus respuestas y compromisos de plan de acción. Esta acción no se
-          puede deshacer.
+          {eliminando?.fecha}? Se borrarán también sus respuestas, compromisos de plan de acción y seguimientos propios
+          del servicio. Esta acción no se puede deshacer.
         </p>
         <div className="flex gap-2">
           <Boton variante="secundario" onClick={() => setEliminando(null)} className="flex-1">
@@ -563,6 +610,13 @@ export default function Historial() {
             {borrando ? 'Eliminando…' : 'Eliminar'}
           </Boton>
         </div>
+      </Modal>
+
+      <Modal open={!!errorExportar} onClose={() => setErrorExportar('')} titulo="No se pudo generar el Excel">
+        <p className="mb-4 text-xs text-slate-600">Vuelve a intentarlo. Detalle: {errorExportar}</p>
+        <Boton onClick={() => setErrorExportar('')} className="w-full">
+          Entendido
+        </Boton>
       </Modal>
 
       <Modal open={sinNovedades} onClose={() => setSinNovedades(false)} titulo="Sin registro de Novedades">

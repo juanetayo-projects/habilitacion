@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { Check, X, MinusCircle, Loader2, ArrowLeft, FileDown, Pencil } from 'lucide-react'
+import { Check, X, MinusCircle, Loader2, ArrowLeft, FileDown, ListChecks, Pencil, RefreshCw } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../lib/auth'
 import { calcularAvance, type Avance, type Respuesta } from '../lib/calculos'
-import { obtenerCriterios, type Criterio } from '../lib/criterios'
+import { numeroMostrado, obtenerCriterios, type Criterio } from '../lib/criterios'
 import { agruparEnBloques } from '../lib/bloques'
 import { Boton, Card, Modal, PageHeader, SelectorMultiple, Spinner } from '../components/ui/ui'
 import { RESOLUCIONES, RESOLUCION_KEYS, type ResolucionKey } from '../domain/resoluciones'
@@ -51,6 +51,8 @@ function colorDeEstandar(estandar: string) {
 const COLOR_UNIVERSAL = { fondo: 'bg-slate-100', fondoItem: 'bg-slate-50' }
 const COLOR_PROPIO = { fondo: 'bg-teal-50', fondoItem: 'bg-teal-50/50' }
 type FiltroRespuestaValor = Respuesta | 'todos' | 'pendiente'
+type Proceso = { id: string; codigo: string; creado_en: string }
+const PROCESO_NUEVO = 'nuevo'
 type RespuestaLocal = { respuesta: Respuesta; observacion: string; respuestaId?: number }
 // Características de la auto-evaluación: lo que se diligencia al crearla.
 type Caracteristicas = {
@@ -116,6 +118,11 @@ export default function NuevaAutoevaluacion() {
   const [duplicado, setDuplicado] = useState<{ id: string; estado: 'borrador' | 'finalizada'; fecha: string } | null>(
     null,
   )
+  // Proceso = autoevaluación que agrupa los servicios de una Empresa y Sede
+  // (pedido 2026-12-29). Por defecto, el servicio nuevo entra al más reciente.
+  const [procesos, setProcesos] = useState<Proceso[]>([])
+  const [procesoElegido, setProcesoElegido] = useState('')
+  const [proceso, setProceso] = useState<{ id: string; codigo: string; servicios: number } | null>(null)
   const [verificandoDuplicado, setVerificandoDuplicado] = useState(false)
   // Edición de las características de una auto-evaluación ya creada (pedido
   // 2026-12-15): solo administrador. Guarda los valores originales para
@@ -127,7 +134,8 @@ export default function NuevaAutoevaluacion() {
   const [cambioPendiente, setCambioPendiente] = useState<{
     criterios: Criterio[]
     descartadas: { criterioId: number; respuestaId: number }[]
-    hayDuplicado: boolean
+    // Autoevaluación a la que pasa si cambian Empresa o Sede.
+    destino: string | null
   } | null>(null)
 
   const servicioSeleccionado = serviciosRes.find((s) => s.id === servicioResId)
@@ -145,6 +153,33 @@ export default function NuevaAutoevaluacion() {
     else setCargandoInicial(false)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id])
+
+  useEffect(() => {
+    setProcesos([])
+    setProcesoElegido('')
+    if (!resolucion || !empresaId || !sedeId || paso !== 'cabecera') return
+    let vigente = true
+    consultarProcesos(empresaId, sedeId, resolucion).then((lista) => {
+      if (!vigente) return
+      setProcesos(lista)
+      setProcesoElegido(lista[0]?.id ?? PROCESO_NUEVO)
+    })
+    return () => {
+      vigente = false
+    }
+  }, [resolucion, empresaId, sedeId, paso])
+
+  async function consultarProcesos(empresa: number, sede: number, res: ResolucionKey) {
+    const { data } = await supabase
+      .from('autoevaluaciones_procesos')
+      .select('id, codigo, creado_en')
+      .eq('empresa_id', empresa)
+      .eq('sede_id', sede)
+      .eq('resolucion', res)
+      .order('creado_en', { ascending: false })
+      .order('codigo', { ascending: false })
+    return (data as Proceso[]) ?? []
+  }
 
   async function cargarCatalogosBase() {
     const [{ data: emp }, { data: sed }, { data: per }] = await Promise.all([
@@ -177,7 +212,11 @@ export default function NuevaAutoevaluacion() {
   }
 
   async function cargarDraftExistente(autoevalId: string) {
-    const { data: cab } = await supabase.from('autoevaluaciones').select('*').eq('id', autoevalId).single()
+    const { data: cab } = await supabase
+      .from('autoevaluaciones')
+      .select('*, proceso:autoevaluaciones_procesos(codigo)')
+      .eq('id', autoevalId)
+      .single()
     if (!cab) {
       setCargandoInicial(false)
       return
@@ -196,7 +235,14 @@ export default function NuevaAutoevaluacion() {
     setComplejidadFiltro(cab.complejidad_filtro ?? [])
     setEstado(cab.estado)
 
-    await cargarServicios(res)
+    const [{ count }] = await Promise.all([
+      supabase
+        .from('autoevaluaciones')
+        .select('id', { count: 'exact', head: true })
+        .eq('proceso_id', cab.proceso_id),
+      cargarServicios(res),
+    ])
+    setProceso({ id: cab.proceso_id, codigo: cab.proceso?.codigo ?? '—', servicios: count ?? 1 })
 
     const columnasResp: string = `id, ${cfg.columnaCriterioRespuesta}, respuesta, observacion`
     const respQuery = await supabase
@@ -314,27 +360,31 @@ export default function NuevaAutoevaluacion() {
         .map(([critId, r]) => ({ criterioId: Number(critId), respuestaId: r.respuestaId! }))
     }
 
-    let hayDuplicado = false
-    if (
-      empresaId !== originales.empresaId ||
-      sedeId !== originales.sedeId ||
-      servicioResId !== originales.servicioResId
-    ) {
+    // Si cambian Empresa o Sede, el servicio pasa a la autoevaluación más
+    // reciente de allá (misma regla del trigger de la migración 0026).
+    const cambiaSede = empresaId !== originales.empresaId || sedeId !== originales.sedeId
+    const destino = cambiaSede ? (await consultarProcesos(empresaId!, sedeId!, resolucion))[0] : null
+    const procesoFinal = cambiaSede ? destino?.id : proceso?.id
+    if (procesoFinal) {
       const { data: otras } = await supabase
         .from('autoevaluaciones')
         .select('id')
-        .eq('empresa_id', empresaId!)
-        .eq('sede_id', sedeId!)
-        .eq('resolucion', resolucion)
+        .eq('proceso_id', procesoFinal)
         .eq(cfg.columnaServicioId, servicioResId)
         .neq('id', autoevaluacionId)
         .limit(1)
-      hayDuplicado = (otras ?? []).length > 0
+      if ((otras ?? []).length > 0) {
+        setGuardandoCabecera(false)
+        setErrorCabecera(
+          `Ese servicio ya está en la autoevaluación ${destino?.codigo ?? proceso?.codigo}. No se guardó ningún cambio.`,
+        )
+        return
+      }
     }
 
     setGuardandoCabecera(false)
-    const cambio = { criterios: nuevos, descartadas, hayDuplicado }
-    if (descartadas.length > 0 || hayDuplicado) setCambioPendiente(cambio)
+    const cambio = { criterios: nuevos, descartadas, destino: destino?.codigo ?? null }
+    if (descartadas.length > 0 || cambio.destino) setCambioPendiente(cambio)
     else await guardarCaracteristicas(cambio)
   }
 
@@ -379,52 +429,59 @@ export default function NuevaAutoevaluacion() {
         )
         return
       }
-      setRespuestas((prev) => {
-        const siguiente = { ...prev }
-        for (const d of cambio.descartadas) delete siguiente[d.criterioId]
-        return siguiente
-      })
     }
-    setCriterios(cambio.criterios)
+    // Se recarga: al cambiar de autoevaluación, "Todos los servicios" toma las
+    // respuestas de la nueva.
+    await cargarDraftExistente(autoevaluacionId)
     setGuardandoCabecera(false)
     setOriginales(null)
-    setPaso('responder')
   }
 
   async function iniciar() {
     if (!resolucion || !empresaId || !sedeId || !periodicidadId || !servicioResId || !perfil) return
     if (autoevaluacionId) return
 
-    // Antes de crear una nueva, verificar si ya existe una auto-evaluación
-    // con la misma Empresa+Sede+Servicio+Resolución (borrador o finalizada).
-    // Se filtra también por resolución porque los IDs de servicio son
-    // secuencias independientes por tabla (un mismo número puede existir en
-    // servicios_res1732 y en servicios_res3100 sin ser el mismo servicio).
+    // Cada servicio va una sola vez en la autoevaluación elegida.
     const cfg = RESOLUCIONES[resolucion]
-    setVerificandoDuplicado(true)
-    const { data: existente } = await supabase
-      .from('autoevaluaciones')
-      .select('id, estado, fecha')
-      .eq('empresa_id', empresaId)
-      .eq('sede_id', sedeId)
-      .eq('resolucion', resolucion)
-      .eq(cfg.columnaServicioId, servicioResId)
-      .order('creado_en', { ascending: false })
-      .limit(1)
-      .maybeSingle()
-    setVerificandoDuplicado(false)
-
-    if (existente) {
-      setDuplicado(existente as { id: string; estado: 'borrador' | 'finalizada'; fecha: string })
-      return
+    setErrorCabecera('')
+    if (procesoElegido && procesoElegido !== PROCESO_NUEVO) {
+      setVerificandoDuplicado(true)
+      const { data: existente } = await supabase
+        .from('autoevaluaciones')
+        .select('id, estado, fecha')
+        .eq('proceso_id', procesoElegido)
+        .eq(cfg.columnaServicioId, servicioResId)
+        .limit(1)
+        .maybeSingle()
+      setVerificandoDuplicado(false)
+      if (existente) {
+        setDuplicado(existente as { id: string; estado: 'borrador' | 'finalizada'; fecha: string })
+        return
+      }
     }
-
-    await crearAutoevaluacion()
+    await crearAutoevaluacion(procesoElegido)
   }
 
-  async function crearAutoevaluacion() {
+  async function crearAutoevaluacion(destino: string) {
     if (!resolucion || !empresaId || !sedeId || !periodicidadId || !servicioResId || !perfil) return
     const cfg = RESOLUCIONES[resolucion]
+    setDuplicado(null)
+    setErrorCabecera('')
+    setVerificandoDuplicado(true)
+    let procesoId: string | null = destino || null
+    if (destino === PROCESO_NUEVO) {
+      const { data: nuevo, error: errorProceso } = await supabase.rpc('crear_proceso_autoevaluacion', {
+        p_empresa: empresaId,
+        p_sede: sedeId,
+        p_resolucion: resolucion,
+      })
+      if (errorProceso || !nuevo) {
+        setVerificandoDuplicado(false)
+        setErrorCabecera(`No se pudo crear la autoevaluación. ${errorProceso?.message ?? ''}`)
+        return
+      }
+      procesoId = nuevo as string
+    }
     const { data, error } = await supabase
       .from('autoevaluaciones')
       .insert({
@@ -439,20 +496,30 @@ export default function NuevaAutoevaluacion() {
         modalidad_filtro: modalidadFiltro.length ? modalidadFiltro : null,
         complejidad_filtro: complejidadFiltro.length ? complejidadFiltro : null,
         estado: 'borrador',
+        proceso_id: procesoId,
       })
-      .select()
+      .select('id')
       .single()
-    if (error || !data) return
-    setAutoevaluacionId(data.id)
-    await buscarCriterios(resolucion, servicioResId, modalidadFiltro, complejidadFiltro)
-    setPaso('responder')
+    if (error || !data) {
+      setVerificandoDuplicado(false)
+      setErrorCabecera(`No se pudo crear la auto-evaluación. ${error?.message ?? ''}`)
+      return
+    }
+    // Trae también las respuestas de "Todos los servicios" que ya tenga la
+    // autoevaluación (las hereda la base de datos).
+    await cargarDraftExistente(data.id)
+    setVerificandoDuplicado(false)
   }
 
   async function eliminarDuplicadoYCrearNueva() {
     if (!duplicado) return
-    await supabase.from('autoevaluaciones').delete().eq('id', duplicado.id)
-    setDuplicado(null)
-    await crearAutoevaluacion()
+    const { error } = await supabase.from('autoevaluaciones').delete().eq('id', duplicado.id)
+    if (error) {
+      setDuplicado(null)
+      setErrorCabecera(`No se pudo eliminar la auto-evaluación existente. ${error.message}`)
+      return
+    }
+    await crearAutoevaluacion(procesoElegido)
   }
 
   async function responder(criterioId: number, respuesta: Respuesta) {
@@ -460,10 +527,13 @@ export default function NuevaAutoevaluacion() {
     const cfg = RESOLUCIONES[resolucion]
     setGuardando(criterioId)
     const observacion = respuestas[criterioId]?.observacion ?? ''
+    // Si ya hay respuesta, la observación no se reenvía: otro servicio pudo
+    // haberla cambiado y se pisaría con la que quedó en esta pantalla.
+    const esNueva = !respuestas[criterioId]?.respuestaId
     const { data, error } = await supabase
       .from('autoevaluaciones_respuestas')
       .upsert(
-        { autoevaluacion_id: autoevaluacionId, [cfg.columnaCriterioRespuesta]: criterioId, respuesta, observacion },
+        { autoevaluacion_id: autoevaluacionId, [cfg.columnaCriterioRespuesta]: criterioId, respuesta, ...(esNueva && { observacion }) },
         { onConflict: `autoevaluacion_id,${cfg.columnaCriterioRespuesta}` },
       )
       .select()
@@ -477,6 +547,7 @@ export default function NuevaAutoevaluacion() {
   }
 
   async function guardarObservacion(criterioId: number, observacion: string) {
+    if (observacion === (respuestas[criterioId]?.observacion ?? '')) return
     setRespuestas((prev) => ({
       ...prev,
       [criterioId]: { ...prev[criterioId], observacion, respuesta: prev[criterioId]?.respuesta },
@@ -619,37 +690,42 @@ export default function NuevaAutoevaluacion() {
     setEnviandoCierre(false)
   }
 
-  async function exportarExcel() {
+  async function exportarExcel(alcance: 'servicio' | 'consolidado') {
+    if (!resolucion || !proceso) return
     setErrorExportar('')
     setExportando(true)
     try {
-      const { exportarAutoevaluacionExcel } = await import('../lib/exportarAutoevaluacion')
+      if (alcance === 'consolidado') {
+        const { exportarProcesoExcel } = await import('../lib/exportarProceso')
+        await exportarProcesoExcel(proceso.id)
+        return
+      }
+      const [{ aBloquesExport, exportarAutoevaluacionExcel }, { nombreSeguro }] = await Promise.all([
+        import('../lib/exportarAutoevaluacion'),
+        import('../lib/excel'),
+      ])
+      const cfg = RESOLUCIONES[resolucion]
+      const datos: [string, string][] = [
+        ['Autoevaluación', proceso.codigo],
+        ['Empresa', empresas.find((e) => e.id === empresaId)?.nombre ?? '—'],
+        ['Sede', sedes.find((s) => s.id === sedeId)?.nombre ?? '—'],
+        ['Lugar', lugar || 'Sin lugar'],
+        ['Fecha inicio', fecha],
+        ['Periodicidad', periodicidades.find((p) => p.id === periodicidadId)?.nombre ?? '—'],
+        ['Modalidad', modalidadFiltro.length ? modalidadFiltro.join(', ') : 'Todas'],
+        ['Complejidad', complejidadFiltro.length ? complejidadFiltro.join(', ') : 'Todas'],
+        ['Estado', estado === 'finalizada' ? 'Finalizada' : 'Borrador'],
+      ]
+      if (cfg.tieneUniversal !== false)
+        datos.push(['Alcance', `Solo criterios propios del servicio. ${cfg.numeralUniversal} (Todos los servicios) está en el Excel consolidado.`])
       await exportarAutoevaluacionExcel({
-        empresa: empresas.find((e) => e.id === empresaId)?.nombre ?? '—',
-        sede: sedes.find((s) => s.id === sedeId)?.nombre ?? '—',
-        periodicidad: periodicidades.find((p) => p.id === periodicidadId)?.nombre ?? '—',
-        lugar,
-        fecha,
-        servicio: servicioSeleccionado?.nombre ?? '—',
-        modalidad: modalidadFiltro.length ? modalidadFiltro.join(', ') : 'Todas',
-        complejidad: complejidadFiltro.length ? complejidadFiltro.join(', ') : 'Todas',
-        estado,
-        resolucion: resolucion ? RESOLUCIONES[resolucion].label : '',
-        bloques: bloques.map((b) => ({
-          numeral: b.numeral,
-          titulo: b.titulo,
-          grupos: b.grupos.map((g) => ({
-            estandar: g.estandar,
-            numero: g.numero,
-            items: g.items.map((c) => ({
-              numeroMostrado: numeroMostrado(c),
-              criterio: c.criterio,
-              respuesta: respuestas[c.id]?.respuesta ?? null,
-              observacion: respuestas[c.id]?.observacion ?? '',
-            })),
-          })),
-        })),
-        logoUrl: `${import.meta.env.BASE_URL}images/logo_cacsb2.png`,
+        titulos: ['Auto-evaluación de habilitación', cfg.label, `Servicio: ${servicioSeleccionado?.nombre ?? '—'}`],
+        datos,
+        bloques: aBloquesExport(
+          bloques.filter((b) => b.clave === 'propio'),
+          respuestas,
+        ),
+        nombreArchivo: `Autoevaluacion_${proceso.codigo}_${nombreSeguro(servicioSeleccionado?.nombre ?? '')}_${fecha}.xlsx`,
       })
     } catch (e) {
       // Si falló la carga del módulo, AvisoVersion ya muestra el mensaje.
@@ -771,6 +847,22 @@ export default function NuevaAutoevaluacion() {
                 ))}
               </select>
             </Campo>
+            {!editando && !!sedeId && (
+              <Campo label="Autoevaluación" className="sm:col-span-2">
+                <select
+                  value={procesoElegido}
+                  onChange={(e) => setProcesoElegido(e.target.value)}
+                  className="campo py-1.5"
+                >
+                  {procesos.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.codigo} · iniciada el {new Date(p.creado_en).toLocaleDateString('es-CO')}
+                    </option>
+                  ))}
+                  <option value={PROCESO_NUEVO}>Iniciar una autoevaluación nueva</option>
+                </select>
+              </Campo>
+            )}
             <Campo label="Periodicidad">
               <select
                 value={periodicidadId ?? ''}
@@ -859,6 +951,7 @@ export default function NuevaAutoevaluacion() {
                 !periodicidadId ||
                 !servicioResId ||
                 !fecha ||
+                (!editando && !procesoElegido) ||
                 verificandoDuplicado ||
                 guardandoCabecera
               }
@@ -876,9 +969,10 @@ export default function NuevaAutoevaluacion() {
         </Card>
 
         <Modal open={!!cambioPendiente} onClose={() => setCambioPendiente(null)} titulo="Confirmar cambios">
-          {cambioPendiente?.hayDuplicado && (
+          {cambioPendiente?.destino && (
             <p className="mb-3 text-xs text-slate-600">
-              Ya existe otra auto-evaluación para este mismo Servicio, Sede y Empresa.
+              El servicio pasará a la autoevaluación <strong>{cambioPendiente.destino}</strong> y tomará las respuestas
+              de «Todos los servicios» que ya tenga.
             </p>
           )}
           {!!cambioPendiente?.descartadas.length && (
@@ -897,60 +991,34 @@ export default function NuevaAutoevaluacion() {
               onClick={() => cambioPendiente && guardarCaracteristicas(cambioPendiente)}
               className="flex-1"
             >
-              {cambioPendiente?.descartadas.length ? 'Guardar y eliminar respuestas' : 'Guardar de todas formas'}
+              {cambioPendiente?.descartadas.length ? 'Guardar y eliminar respuestas' : 'Guardar cambios'}
             </Boton>
           </div>
         </Modal>
 
-        <Modal
-          open={!!duplicado}
-          onClose={() => setDuplicado(null)}
-          titulo={duplicado?.estado === 'borrador' ? 'Ya existe un borrador' : 'Ya existe una auto-evaluación finalizada'}
-        >
-          {duplicado?.estado === 'borrador' ? (
-            <>
-              <p className="mb-4 text-xs text-slate-600">
-                Ya hay un borrador (del {duplicado.fecha}) para este mismo Servicio, Sede y Empresa. ¿Deseas
-                continuarlo, o eliminarlo y empezar uno nuevo?
-              </p>
-              <div className="flex flex-col gap-2">
-                <Boton onClick={() => navigate(`/nueva/${duplicado.id}`)} className="w-full">
-                  Continuar el borrador existente
-                </Boton>
-                <Boton variante="peligro" onClick={eliminarDuplicadoYCrearNueva} className="w-full">
-                  Eliminarlo y crear una nueva
-                </Boton>
-                <Boton variante="secundario" onClick={() => setDuplicado(null)} className="w-full">
-                  Cancelar
-                </Boton>
-              </div>
-            </>
-          ) : (
-            <>
-              <p className="mb-4 text-xs text-slate-600">
-                Ya existe una auto-evaluación finalizada (del {duplicado?.fecha}) para este mismo Servicio, Sede y
-                Empresa.
-              </p>
-              <div className="flex flex-col gap-2">
-                <Boton onClick={() => navigate(`/nueva/${duplicado?.id}`)} className="w-full">
-                  Ver la existente
-                </Boton>
-                <Boton onClick={crearAutoevaluacion} className="w-full">
-                  Crear una nueva de todas formas
-                </Boton>
-                <Boton
-                  variante="peligro"
-                  onClick={() => duplicado && eliminarDuplicadoYCrearNueva()}
-                  className="w-full"
-                >
-                  Eliminarla y crear una nueva
-                </Boton>
-                <Boton variante="secundario" onClick={() => setDuplicado(null)} className="w-full">
-                  Cancelar
-                </Boton>
-              </div>
-            </>
-          )}
+        <Modal open={!!duplicado} onClose={() => setDuplicado(null)} titulo="El servicio ya está en esta autoevaluación">
+          <p className="mb-4 text-xs text-slate-600">
+            <strong>{servicioSeleccionado?.nombre}</strong> ya hace parte de{' '}
+            <strong>{procesos.find((p) => p.id === procesoElegido)?.codigo}</strong> (
+            {duplicado?.estado === 'borrador' ? 'borrador' : 'finalizada'} del {duplicado?.fecha}). Ábrela o inicia una
+            autoevaluación nueva, con otro código y todas las preguntas en blanco.
+          </p>
+          <div className="flex flex-col gap-2">
+            <Boton onClick={() => navigate(`/nueva/${duplicado?.id}`)} className="w-full">
+              {duplicado?.estado === 'borrador' ? 'Continuar el borrador' : 'Ver la existente'}
+            </Boton>
+            <Boton variante="secundario" onClick={() => crearAutoevaluacion(PROCESO_NUEVO)} className="w-full">
+              Iniciar una autoevaluación nueva
+            </Boton>
+            {esAdmin && (
+              <Boton variante="peligro" onClick={eliminarDuplicadoYCrearNueva} className="w-full">
+                Eliminar la existente y volver a crearla
+              </Boton>
+            )}
+            <Boton variante="secundario" onClick={() => setDuplicado(null)} className="w-full">
+              Cancelar
+            </Boton>
+          </div>
         </Modal>
       </div>
     )
@@ -1057,14 +1125,31 @@ export default function NuevaAutoevaluacion() {
         >
           <ArrowLeft size={16} /> {estado === 'borrador' ? 'Salir' : 'Volver al dashboard'}
         </button>
-        <button
-          onClick={exportarExcel}
-          disabled={exportando || criterios.length === 0}
-          className="flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          <FileDown size={15} />
-          {exportando ? 'Exportando…' : 'Exportar Excel'}
-        </button>
+        <div className="flex flex-wrap justify-end gap-2">
+          <button
+            onClick={() => navigate(`/seguimiento/${proceso?.id}?servicio=${autoevaluacionId}`)}
+            disabled={!proceso}
+            className="flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <ListChecks size={15} /> Seguimiento
+          </button>
+          <button
+            onClick={() => exportarExcel('servicio')}
+            disabled={exportando || criterios.length === 0}
+            title="Solo los estándares propios de este servicio"
+            className="flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <FileDown size={15} /> Excel del servicio
+          </button>
+          <button
+            onClick={() => exportarExcel('consolidado')}
+            disabled={exportando || criterios.length === 0}
+            title="Todos los servicios de la autoevaluación, con el bloque común una sola vez"
+            className="flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <FileDown size={15} /> {exportando ? 'Exportando…' : 'Excel consolidado'}
+          </button>
+        </div>
       </div>
 
       <Modal open={!!errorExportar} onClose={() => setErrorExportar('')} titulo="No se pudo generar el Excel">
@@ -1122,6 +1207,13 @@ export default function NuevaAutoevaluacion() {
                         </span>
                         <span className="ml-auto text-white/70">{bloqueColapsado ? 'Expandir' : 'Contraer'}</span>
                       </button>
+                    )}
+                    {!bloqueColapsado && b.clave === 'universal' && !!proceso && proceso.servicios > 1 && (
+                      <p className="flex items-center gap-1.5 rounded-lg bg-sky-50 px-3 py-1.5 text-xs text-sky-800">
+                        <RefreshCw size={13} className="shrink-0" />
+                        Estas respuestas son comunes a los {proceso.servicios} servicios de {proceso.codigo}: al cambiar una
+                        se actualiza en todos.
+                      </p>
                     )}
                     {!bloqueColapsado && b.grupos.map((g) => {
             const colapsado = !!gruposColapsados[g.clave]
@@ -1233,6 +1325,7 @@ export default function NuevaAutoevaluacion() {
                 cuándo/criterios (Fecha inicio/Periodicidad/Modalidad/
                 Complejidad) — siempre las mismas 7 filas cortas, sin scroll. */}
             <div className="mt-3 overflow-hidden rounded-lg border border-slate-200 text-[11px]">
+              <FilaEtiqueta etiqueta="Autoevaluación" valor={proceso?.codigo ?? '—'} tono="bg-blue-100" />
               <FilaEtiqueta etiqueta="Empresa" valor={empresas.find((e) => e.id === empresaId)?.nombre ?? '—'} tono="bg-sky-50" />
               <FilaEtiqueta etiqueta="Sede" valor={sedes.find((s) => s.id === sedeId)?.nombre ?? '—'} tono="bg-sky-50/60" />
               <FilaEtiqueta etiqueta="Lugar" valor={lugar || 'Sin lugar'} tono="bg-sky-50" />
@@ -1377,12 +1470,6 @@ function renderCriterioTexto(texto: string) {
   if (partes.length <= 1) return <p>{texto}</p>
 
   return partes.map((parte, i) => <p key={i}>{parte}</p>)
-}
-
-// Si el Item ya trae el Numeral Servicio como prefijo (caso ISO 9001, ej.
-// "8.2.1 a)"), no se repite (evitar "8.8.2.1 a)").
-function numeroMostrado(c: Criterio) {
-  return c.item && c.item.startsWith(`${c.numeral_servicio}.`) ? c.item : `${c.numeral_servicio}.${c.item ?? c.numero}`
 }
 
 function FilaCriterio({

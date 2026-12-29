@@ -55,6 +55,8 @@ type AutoevaluacionFila = {
   fecha: string
   estado: 'borrador' | 'finalizada'
   habilitada: boolean
+  proceso_id: string
+  proceso: { codigo: string } | null
   empresa_id: number
   sede_id: number
   servicio_id: number
@@ -189,6 +191,8 @@ export default function Dashboard() {
   // datos de abajo.
   const [empresas, setEmpresas] = useState<Empresa[]>([])
   const [serviciosRes, setServiciosRes] = useState<ServicioLite[]>([])
+  const [procesos, setProcesos] = useState<{ id: string; codigo: string }[]>([])
+  const [panelProcesoFiltro, setPanelProcesoFiltro] = useState('')
   const [panelEmpresaFiltro, setPanelEmpresaFiltro] = useState<number | ''>('')
   const [panelSedeFiltro, setPanelSedeFiltro] = useState<number | ''>('')
   const [panelServicioFiltro, setPanelServicioFiltro] = useState<number | ''>('')
@@ -235,6 +239,13 @@ export default function Dashboard() {
       .neq('numeral', cfg.numeralUniversal)
       .order('nombre')
       .then(({ data }) => setServiciosRes((data as ServicioLite[]) ?? []))
+    supabase
+      .from('autoevaluaciones_procesos')
+      .select('id, codigo')
+      .eq('resolucion', resolucion)
+      .order('creado_en', { ascending: false })
+      .then(({ data }) => setProcesos(data ?? []))
+    setPanelProcesoFiltro('')
     setPanelServicioFiltro('')
     setGrupoFiltroChart('')
     cargarGraficas()
@@ -249,17 +260,18 @@ export default function Dashboard() {
   useEffect(() => {
     cargarPanel()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [panelEmpresaFiltro, panelSedeFiltro, panelServicioFiltro, panelEstadoFiltro, panelHabilitadaFiltro, resolucion])
+  }, [panelProcesoFiltro, panelEmpresaFiltro, panelSedeFiltro, panelServicioFiltro, panelEstadoFiltro, panelHabilitadaFiltro, resolucion])
 
   async function cargarPanel() {
     setCargandoPanel(true)
     const cfg = RESOLUCIONES[resolucion]
-    const columnasPanel: string = `id, fecha, estado, habilitada, empresa_id, sede_id, servicio_id:${cfg.columnaServicioId}, empresa:empresas(nombre), sede:sedes(nombre), servicio:${cfg.tablaServicios}(nombre), usuario:profiles(nombre)`
+    const columnasPanel: string = `id, fecha, estado, habilitada, proceso_id, proceso:autoevaluaciones_procesos(codigo), empresa_id, sede_id, servicio_id:${cfg.columnaServicioId}, empresa:empresas(nombre), sede:sedes(nombre), servicio:${cfg.tablaServicios}(nombre), usuario:profiles(nombre)`
     let q = supabase
       .from('autoevaluaciones')
       .select(columnasPanel)
       .eq('resolucion', resolucion)
       .order('creado_en', { ascending: false })
+    if (panelProcesoFiltro) q = q.eq('proceso_id', panelProcesoFiltro)
     if (panelEmpresaFiltro) q = q.eq('empresa_id', panelEmpresaFiltro)
     if (panelSedeFiltro) q = q.eq('sede_id', panelSedeFiltro)
     if (panelServicioFiltro) q = q.eq(cfg.columnaServicioId, panelServicioFiltro)
@@ -286,12 +298,16 @@ export default function Dashboard() {
       setHeatmapSedeEstandar({})
       return
     }
+    const idAProceso = new Map(filasPanel.map((f) => [f.id, f.proceso_id]))
+    // "Todos los servicios" está repetido en cada servicio de la
+    // autoevaluación: en el mapa de calor cuenta una sola vez.
+    const comunesContados = new Set<string>()
     const idASede = new Map(filasPanel.map((f) => [f.id, f.sede?.nombre ?? 'Sin sede']))
     const cfg = RESOLUCIONES[resolucion]
     const universalId = cfg.tieneUniversal === false ? null : await obtenerServicioUniversalId(resolucion)
-    const columnasDesglose: string = `autoevaluacion_id, respuesta, criterio:${cfg.tablaCriterios}(estandar, servicio_id:${cfg.columnaServicioId})`
+    const columnasDesglose: string = `autoevaluacion_id, respuesta, criterio:${cfg.tablaCriterios}(id, estandar, servicio_id:${cfg.columnaServicioId})`
     const TAMANO_PAGINA = 1000
-    const filas: { autoevaluacion_id: string; respuesta: string; criterio: { estandar: string; servicio_id: number } | null }[] = []
+    const filas: { autoevaluacion_id: string; respuesta: string; criterio: { id: number; estandar: string; servicio_id: number } | null }[] = []
     for (let desde = 0; ; desde += TAMANO_PAGINA) {
       const { data } = await supabase
         .from('autoevaluaciones_respuestas')
@@ -318,6 +334,11 @@ export default function Dashboard() {
       if (!porEstandar[f.autoevaluacion_id][estandar]) porEstandar[f.autoevaluacion_id][estandar] = conteoVacio()
       sumarRespuesta(porEstandar[f.autoevaluacion_id][estandar], f.respuesta)
 
+      if (bloque === 'universal') {
+        const comun = `${idAProceso.get(f.autoevaluacion_id)}|${f.criterio?.id}`
+        if (comunesContados.has(comun)) continue
+        comunesContados.add(comun)
+      }
       const sede = idASede.get(f.autoevaluacion_id) ?? 'Sin sede'
       if (!porSedeEstandar[sede]) porSedeEstandar[sede] = {}
       if (!porSedeEstandar[sede][estandar]) porSedeEstandar[sede][estandar] = conteoVacio()
@@ -329,6 +350,7 @@ export default function Dashboard() {
   }
 
   const limpiarFiltrosPanel = () => {
+    setPanelProcesoFiltro('')
     setPanelEmpresaFiltro('')
     setPanelSedeFiltro('')
     setPanelServicioFiltro('')
@@ -336,7 +358,7 @@ export default function Dashboard() {
     setPanelHabilitadaFiltro('todos')
   }
   const hayFiltrosPanel =
-    !!panelEmpresaFiltro || !!panelSedeFiltro || !!panelServicioFiltro || panelEstadoFiltro !== 'todos' || panelHabilitadaFiltro !== 'todos'
+    !!panelProcesoFiltro || !!panelEmpresaFiltro || !!panelSedeFiltro || !!panelServicioFiltro || panelEstadoFiltro !== 'todos' || panelHabilitadaFiltro !== 'todos'
 
   // Gráfica: cuenta habilitadas/no habilitadas por Sede, sobre el mismo
   // conjunto ya filtrado que alimenta la tabla de abajo.
@@ -439,16 +461,15 @@ export default function Dashboard() {
     setError('')
     try {
       const cfg = RESOLUCIONES[resolucion]
-      // Las respuestas no traen sede_id/resolucion directo — se filtra a
-      // través del join a autoevaluaciones (!inner obliga la coincidencia y
-      // habilita filtrar por autoevaluaciones.sede_id/resolucion desde acá).
+      // Vista que cuenta una sola vez, por autoevaluación, las respuestas de
+      // "Todos los servicios".
       const conteoRespuesta = (respuesta: string) => {
         let q = supabase
-          .from('autoevaluaciones_respuestas')
-          .select('id, autoevaluaciones!inner(sede_id, resolucion)', { count: 'exact', head: true })
+          .from('respuestas_consolidadas')
+          .select('id', { count: 'exact', head: true })
           .eq('respuesta', respuesta)
-          .eq('autoevaluaciones.resolucion', resolucion)
-        if (sedeFiltro) q = q.eq('autoevaluaciones.sede_id', sedeFiltro)
+          .eq('resolucion', resolucion)
+        if (sedeFiltro) q = q.eq('sede_id', sedeFiltro)
         return q
       }
       let borradoresQuery = supabase
@@ -752,6 +773,17 @@ export default function Dashboard() {
               horizontal si la pantalla es angosta en vez de bajar de línea. */}
           <FilterBar className="!flex-nowrap overflow-x-auto">
             <label className="shrink-0 text-xs">
+              <span className="mb-1 block font-medium text-slate-600">Autoevaluación</span>
+              <select value={panelProcesoFiltro} onChange={(e) => setPanelProcesoFiltro(e.target.value)} className="campo w-32">
+                <option value="">Todas</option>
+                {procesos.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.codigo}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="shrink-0 text-xs">
               <span className="mb-1 block font-medium text-slate-600">Empresa</span>
               <select
                 value={panelEmpresaFiltro}
@@ -860,6 +892,7 @@ export default function Dashboard() {
                           <thead>
                             <tr className="bg-azul text-left text-white">
                               <th className="py-1 pr-2" />
+                              <th className="py-1 pr-3">Autoevaluación</th>
                               <th className="py-1 pr-3">Fecha</th>
                               <th className="py-1 pr-3">Empresa</th>
                               <th className="py-1 pr-3">Sede</th>
@@ -898,7 +931,8 @@ export default function Dashboard() {
                                         {expandida ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
                                       </button>
                                     </td>
-                                    <td className="py-1 pr-3">{a.fecha}</td>
+                                    <td className="whitespace-nowrap py-1 pr-3 font-medium text-azul">{a.proceso?.codigo ?? '—'}</td>
+                                    <td className="whitespace-nowrap py-1 pr-3">{a.fecha}</td>
                                     <td className="py-1 pr-3">{a.empresa?.nombre ?? '—'}</td>
                                     <td className="py-1 pr-3">{a.sede?.nombre ?? '—'}</td>
                                     <td className="py-1 pr-3 font-medium text-slate-700">{a.servicio?.nombre ?? '—'}</td>
@@ -926,7 +960,7 @@ export default function Dashboard() {
                                       {/* Sangría hacia el interior + borde izquierdo de acento:
                                           deja claro que este bloque es "hijo" de la fila resaltada
                                           de arriba, no una fila más de la tabla. */}
-                                      <td colSpan={11} className="py-2 pl-8 pr-4">
+                                      <td colSpan={12} className="py-2 pl-8 pr-4">
                                         <div className="border-l-2 border-azul/30 pl-3">
                                           <DesgloseEstandar
                                             datos={desglosePorEstandar[a.id] ?? {}}

@@ -70,3 +70,9 @@ export async function obtenerCriterios(res: ResolucionKey, servicioId: number, m
   ].sort((a, b) => a.numero - b.numero)
   return { criterios: todos as Criterio[], error: !!errorPropios || !!errorUniv || faltaUniversal }
 }
+
+// Si el Item ya trae el Numeral Servicio como prefijo (caso ISO 9001, ej.
+// "8.2.1 a)"), no se repite (evitar "8.8.2.1 a)").
+export function numeroMostrado(c: Criterio) {
+  return c.item && c.item.startsWith(`${c.numeral_servicio}.`) ? c.item : `${c.numeral_servicio}.${c.item ?? c.numero}`
+}

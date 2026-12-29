@@ -1,5 +1,5 @@
 import type { ReactElement } from 'react'
-import { HashRouter, Navigate, Route, Routes } from 'react-router-dom'
+import { HashRouter, Navigate, Route, Routes, useParams } from 'react-router-dom'
 import { AuthProvider, useAuth } from './lib/auth'
 import AvisoVersion from './components/layout/AvisoVersion'
 import Layout from './components/layout/Layout'
@@ -9,6 +9,7 @@ import Dashboard from './pages/Dashboard'
 import NuevaAutoevaluacion from './pages/NuevaAutoevaluacion'
 import Historial from './pages/Historial'
 import NovedadesHistorial from './pages/NovedadesHistorial'
+import Seguimiento from './pages/Seguimiento'
 import Novedades from './pages/Novedades'
 import Catalogos from './pages/admin/Catalogos'
 import Usuarios from './pages/admin/Usuarios'
@@ -25,6 +26,13 @@ function Protegido({ children }: { children: ReactElement }) {
   if (loading) return <div className="p-8 text-slate-500">Cargando…</div>
   if (!session) return <Navigate to="/login" replace />
   return <Layout>{children}</Layout>
+}
+
+// Con la key, pasar de una auto-evaluación a otra (o a "Nueva") reinicia la
+// pantalla; sin ella se quedaba mostrando la anterior.
+function AutoevaluacionPorId() {
+  const { id } = useParams()
+  return <NuevaAutoevaluacion key={id ?? 'nueva'} />
 }
 
 export default function App() {
@@ -55,7 +63,7 @@ export default function App() {
             path="/nueva"
             element={
               <Protegido>
-                <NuevaAutoevaluacion />
+                <AutoevaluacionPorId />
               </Protegido>
             }
           />
@@ -63,7 +71,7 @@ export default function App() {
             path="/nueva/:id"
             element={
               <Protegido>
-                <NuevaAutoevaluacion />
+                <AutoevaluacionPorId />
               </Protegido>
             }
           />
@@ -72,6 +80,14 @@ export default function App() {
             element={
               <Protegido>
                 <Historial />
+              </Protegido>
+            }
+          />
+          <Route
+            path="/seguimiento/:id?"
+            element={
+              <Protegido>
+                <Seguimiento />
               </Protegido>
             }
           />

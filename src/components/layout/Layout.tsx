@@ -5,6 +5,7 @@ import {
   ClipboardPlus,
   History,
   FileWarning,
+  ListChecks,
   Settings2,
   Users,
   LogOut,
@@ -56,6 +57,13 @@ export default function Layout({ children }: { children: ReactNode }) {
           >
             <History size={18} />
             Auto-Evaluaciones
+          </NavLink>
+          <NavLink
+            to="/seguimiento"
+            className={({ isActive }) => `${itemBase} ${isActive ? itemActivo : itemInactivo}`}
+          >
+            <ListChecks size={18} />
+            Seguimiento
           </NavLink>
           <NavLink
             to="/novedades"

@@ -1,10 +1,12 @@
-import type { Worksheet } from 'exceljs'
 import type { Respuesta } from './calculos'
+import type { Bloque } from './bloques'
+import { numeroMostrado } from './criterios'
+import { AZUL, BORDE, MARGENES, cargarLogo, descargar, encabezado, filaTitulos, lineas, relleno } from './excel'
 import { anilloResultado, barrasPorEstandar, type FilaGrafica } from './graficasResultado'
 
 // Mismos colores (versión hex, 600) que COLORES_ESTANDAR en NuevaAutoevaluacion.tsx —
 // mantener sincronizados si se agrega/cambia un Estándar.
-const COLORES_ESTANDAR_HEX: Record<string, string> = {
+export const COLORES_ESTANDAR_HEX: Record<string, string> = {
   'Estándar de Talento Humano': '2563EB',
   'Estándar de Infraestructura': 'D97706',
   'Estándar de Dotación': '059669',
@@ -14,7 +16,6 @@ const COLORES_ESTANDAR_HEX: Record<string, string> = {
   'Estándar de Interdependencia': 'EA580C',
 }
 const COLOR_ESTANDAR_DEFECTO = '475569'
-const AZUL = '0D2D6B'
 
 const ETIQUETA_RESPUESTA: Record<Respuesta, string> = {
   cumple: 'Cumple',
@@ -42,6 +43,36 @@ export type GrupoExport = { numero: string; estandar: string; items: CriterioExp
 // titulo null = sin encabezado de bloque (ISO 9001).
 export type BloqueExport = { numeral: string; titulo: string | null; grupos: GrupoExport[] }
 
+export type RespuestaExport = { respuesta?: Respuesta | null; observacion?: string }
+export type CambioExport = {
+  fecha: string
+  usuario: string
+  servicio: string
+  numeral: string
+  origen: string
+  respuestaAnterior: Respuesta | null
+  respuestaNueva: Respuesta | null
+  observacionAnterior: string
+  observacionNueva: string
+}
+
+export function aBloquesExport(bloques: Bloque[], respuestas: Record<number, RespuestaExport>): BloqueExport[] {
+  return bloques.map((b) => ({
+    numeral: b.numeral,
+    titulo: b.titulo,
+    grupos: b.grupos.map((g) => ({
+      estandar: g.estandar,
+      numero: g.numero,
+      items: g.items.map((c) => ({
+        numeroMostrado: numeroMostrado(c),
+        criterio: c.criterio,
+        respuesta: respuestas[c.id]?.respuesta ?? null,
+        observacion: respuestas[c.id]?.observacion ?? '',
+      })),
+    })),
+  }))
+}
+
 type Conteo = { total: number; cumple: number; noCumple: number; noAplica: number; pendientes: number; aplicables: number }
 function contar(items: CriterioExport[]): Conteo {
   const n = (r: Respuesta | null) => items.filter((i) => i.respuesta === r).length
@@ -56,68 +87,34 @@ function contar(items: CriterioExport[]): Conteo {
   }
 }
 
-const relleno = (argb: string) => ({ type: 'pattern' as const, pattern: 'solid' as const, fgColor: { argb } })
-const BORDE = { style: 'thin' as const, color: { argb: 'FFE2E8F0' } }
-const MARGENES = { left: 0.4, right: 0.4, top: 0.4, bottom: 0.4, header: 0.2, footer: 0.2 }
-// Líneas que ocupa un texto en una columna de `ancho` caracteres.
-const lineas = (texto: string, ancho: number) =>
-  texto.split('\n').reduce((n, parrafo) => n + Math.max(1, Math.ceil(parrafo.length / ancho)), 0)
-const colorEstandar = (estandar: string) => COLORES_ESTANDAR_HEX[estandar] ?? COLOR_ESTANDAR_DEFECTO
+export const colorEstandar = (estandar: string) => COLORES_ESTANDAR_HEX[estandar] ?? COLOR_ESTANDAR_DEFECTO
 
 export async function exportarAutoevaluacionExcel(params: {
-  empresa: string
-  sede: string
-  periodicidad: string
-  lugar: string
-  fecha: string
-  servicio: string
-  modalidad: string
-  complejidad: string
-  estado: 'borrador' | 'finalizada'
-  resolucion: string
+  // Tres líneas del encabezado.
+  titulos: string[]
+  // Sección "Datos y filtros": etiqueta y valor.
+  datos: [string, string][]
   bloques: BloqueExport[]
-  logoUrl: string
+  // Historial de auditoría; sin él no se crea la hoja.
+  cambios?: CambioExport[]
+  nombreArchivo: string
 }) {
   const ExcelJS = (await import('exceljs')).default
   const wb = new ExcelJS.Workbook()
   const agregarImagen = (base64: string) => wb.addImage({ base64, extension: 'png' })
-
-  let logo: number | null = null
-  try {
-    const resp = await fetch(params.logoUrl)
-    if (resp.ok) logo = wb.addImage({ buffer: await resp.arrayBuffer(), extension: 'png' })
-  } catch {
-    // Sin conexión al logo se exporta igual: los datos importan más.
-  }
-
-  // Logo + títulos, iguales en las dos hojas.
-  function encabezado(ws: Worksheet, columnaTitulo: string, ultima: string) {
-    if (logo != null) ws.addImage(logo, { tl: { col: 0.15, row: 0.2 }, ext: { width: 184, height: 52 } })
-    const textos: [string, number, string][] = [
-      ['Auto-evaluación de habilitación', 16, `FF${AZUL}`],
-      [params.resolucion, 12, 'FF334155'],
-      [`Servicio: ${params.servicio}`, 12, 'FF334155'],
-    ]
-    textos.forEach(([texto, size, argb], i) => {
-      const celda = ws.getCell(`${columnaTitulo}${i + 1}`)
-      ws.mergeCells(`${columnaTitulo}${i + 1}:${ultima}${i + 1}`)
-      celda.value = texto
-      celda.font = { bold: true, size, color: { argb } }
-      celda.alignment = { vertical: 'middle' }
-      ws.getRow(i + 1).height = 22
-    })
-  }
+  const logo = await cargarLogo(wb)
 
   hojaResultado()
   hojaRespuestas()
+  if (params.cambios) hojaCambios(params.cambios)
 
   function hojaResultado() {
     const ws = wb.addWorksheet('Resultado', {
       views: [{ showGridLines: false }],
-      pageSetup: { orientation: 'portrait', paperSize: 9, fitToPage: true, fitToWidth: 1, fitToHeight: 1, margins: MARGENES },
+      pageSetup: { orientation: 'portrait', paperSize: 9, fitToPage: true, fitToWidth: 1, fitToHeight: params.bloques.length > 3 ? 0 : 1, margins: MARGENES },
     })
-    ws.columns = [{ width: 11 }, { width: 50 }, ...Array.from({ length: 7 }, () => ({ width: 11.5 }))]
-    encabezado(ws, 'C', 'I')
+    ws.columns = [{ width: 13 }, { width: 50 }, ...Array.from({ length: 7 }, () => ({ width: 11.5 }))]
+    encabezado(ws, logo, params.titulos, 'C', 'I')
 
     let fila = 5
     const banda = (texto: string) => {
@@ -132,17 +129,7 @@ export async function exportarAutoevaluacionExcel(params: {
     }
 
     banda('Datos y filtros de la auto-evaluación')
-    const datos: [string, string][] = [
-      ['Empresa', params.empresa],
-      ['Sede', params.sede],
-      ['Lugar', params.lugar || 'Sin lugar'],
-      ['Fecha inicio', params.fecha],
-      ['Periodicidad', params.periodicidad],
-      ['Modalidad', params.modalidad],
-      ['Complejidad', params.complejidad],
-      ['Estado', params.estado === 'finalizada' ? 'Finalizada' : 'Borrador'],
-    ]
-    for (const [etiqueta, valor] of datos) {
+    for (const [etiqueta, valor] of params.datos) {
       ws.mergeCells(`B${fila}:I${fila}`)
       const e = ws.getCell(`A${fila}`)
       const v = ws.getCell(`B${fila}`)
@@ -256,11 +243,17 @@ export async function exportarAutoevaluacionExcel(params: {
     fila += 2
 
     banda('Gráfico por Estándar')
-    const barras = barrasPorEstandar(grafica)
-    ws.addImage(agregarImagen(barras.base64), {
-      tl: { col: 0.1, row: fila - 1 + 0.2 },
-      ext: { width: barras.width, height: barras.height },
-    })
+    // En tramos: un consolidado con muchos servicios excede el alto máximo de
+    // un canvas.
+    for (let i = 0; i < grafica.length; i += 60) {
+      const barras = barrasPorEstandar(grafica.slice(i, i + 60))
+      ws.addImage(agregarImagen(barras.base64), {
+        tl: { col: 0.1, row: fila - 1 + 0.2 },
+        ext: { width: barras.width, height: barras.height },
+      })
+      // Alto de fila por defecto: 15 pt = 20 px.
+      fila += Math.ceil(barras.height / 20) + 1
+    }
   }
 
   // Detalle con filtros de Excel. Sin celdas combinadas en la tabla (impiden
@@ -275,7 +268,7 @@ export async function exportarAutoevaluacionExcel(params: {
       pageSetup: {
         orientation: 'landscape',
         paperSize: 9,
-        scale: 66,
+        scale: 60,
         printTitlesRow: `${FILA_TITULOS}:${FILA_TITULOS}`,
         margins: MARGENES,
       },
@@ -283,17 +276,10 @@ export async function exportarAutoevaluacionExcel(params: {
     // Agrupación nativa de filas (los +/- del margen izquierdo), con la
     // cabecera ARRIBA de cada grupo.
     ws.properties.outlineProperties = { summaryBelow: false, summaryRight: false }
-    ws.columns = [{ width: 13 }, { width: 34 }, { width: 90 }, { width: 14 }, { width: 45 }]
-    encabezado(ws, 'C', 'E')
+    ws.columns = [{ width: 13 }, { width: 28 }, { width: 28 }, { width: 86 }, { width: 14 }, { width: 45 }]
+    encabezado(ws, logo, params.titulos, 'C', 'F')
 
-    const titulos = ws.getRow(FILA_TITULOS)
-    titulos.values = ['No.', 'Estándar', 'Criterio', 'Respuesta', 'Observación']
-    titulos.height = 20
-    titulos.eachCell((celda) => {
-      celda.fill = relleno('FF334155')
-      celda.font = { bold: true, color: { argb: 'FFFFFFFF' } }
-      celda.alignment = { vertical: 'middle' }
-    })
+    filaTitulos(ws, FILA_TITULOS, ['No.', 'Servicio', 'Estándar', 'Criterio', 'Respuesta', 'Observación'])
 
     let fila = FILA_TITULOS + 1
     const banda = (valores: string[], argb: string, size: number, nivel: number) => {
@@ -301,18 +287,20 @@ export async function exportarAutoevaluacionExcel(params: {
       row.values = valores
       row.height = size + 11
       row.outlineLevel = nivel
-      for (let col = 1; col <= 5; col++) {
+      for (let col = 1; col <= 6; col++) {
         row.getCell(col).fill = relleno(argb)
-        row.getCell(col).font = { bold: true, size, color: { argb: 'FFFFFFFF' } }
+        // Servicio más pequeño: el título completo ya va en Criterio.
+        row.getCell(col).font = { bold: true, size: col === 2 ? 9 : size, color: { argb: 'FFFFFFFF' } }
         row.getCell(col).alignment = { vertical: 'middle' }
       }
       fila++
     }
     for (const b of params.bloques) {
       const nivel = b.titulo ? 1 : 0
+      const servicio = b.titulo ?? params.titulos[2]
       if (b.titulo) {
         const total = b.grupos.reduce((n, g) => n + g.items.length, 0)
-        banda([b.numeral, '', `${b.titulo} (${total} preguntas)`], `FF${AZUL}`, 13, 0)
+        banda([b.numeral, servicio, '', `${b.titulo} (${total} preguntas)`], `FF${AZUL}`, 13, 0)
       }
       for (const g of b.grupos) {
         const etiqueta = `${g.numero} ${g.estandar.replace('Estándar de ', '')}`
@@ -320,6 +308,7 @@ export async function exportarAutoevaluacionExcel(params: {
         banda(
           [
             g.numero,
+            servicio,
             etiqueta,
             `${g.estandar} — ${c.total} preguntas: ${c.cumple} cumple, ${c.noCumple} no cumple, ${c.noAplica} no aplica, ${c.pendientes} pendientes`,
           ],
@@ -331,6 +320,7 @@ export async function exportarAutoevaluacionExcel(params: {
           const row = ws.getRow(fila)
           row.values = [
             item.numeroMostrado,
+            servicio,
             etiqueta,
             item.criterio,
             item.respuesta ? ETIQUETA_RESPUESTA[item.respuesta] : 'Pendiente',
@@ -339,15 +329,15 @@ export async function exportarAutoevaluacionExcel(params: {
           row.outlineLevel = nivel + 1
           // Alto explícito (máx. de Excel: 409): el automático corta la última
           // línea al imprimir.
-          row.height = Math.min(409, 4 + 13.5 * Math.max(lineas(item.criterio, 95), lineas(item.observacion, 46), lineas(etiqueta, 36)))
-          for (let col = 1; col <= 5; col++) {
+          row.height = Math.min(409, 4 + 13.5 * Math.max(lineas(item.criterio, 90), lineas(item.observacion, 46), lineas(etiqueta, 30), lineas(servicio, 38)))
+          for (let col = 1; col <= 6; col++) {
             row.getCell(col).alignment = { vertical: 'top', wrapText: true }
             row.getCell(col).border = { bottom: BORDE }
             row.getCell(col).font = { size: 10, color: { argb: 'FF334155' } }
           }
           row.getCell(1).font = { size: 10, bold: true, color: { argb: `FF${colorEstandar(g.estandar)}` } }
-          row.getCell(2).font = { size: 9, color: { argb: 'FF94A3B8' } }
-          const r = row.getCell(4)
+          for (const col of [2, 3]) row.getCell(col).font = { size: 9, color: { argb: 'FF94A3B8' } }
+          const r = row.getCell(5)
           r.alignment = { vertical: 'top', horizontal: 'center' }
           r.fill = relleno(item.respuesta ? FILL_RESPUESTA[item.respuesta] : 'FFFEF3C7')
           r.font = { size: 10, bold: true, color: { argb: item.respuesta ? FONT_RESPUESTA[item.respuesta] : 'FFB45309' } }
@@ -355,22 +345,61 @@ export async function exportarAutoevaluacionExcel(params: {
         }
       }
     }
-    ws.autoFilter = { from: { row: FILA_TITULOS, column: 1 }, to: { row: fila - 1, column: 5 } }
+    ws.autoFilter = { from: { row: FILA_TITULOS, column: 1 }, to: { row: fila - 1, column: 6 } }
   }
 
-  const buf = await wb.xlsx.writeBuffer()
-  const nombreArchivo = `Autoevaluacion_${params.servicio
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^\w]+/g, '_')
-    .slice(0, 80)}_${params.fecha}.xlsx`
-  const url = URL.createObjectURL(
-    new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }),
-  )
-  const a = document.createElement('a')
-  a.href = url
-  a.download = nombreArchivo
-  a.click()
-  // Liberar la URL de inmediato puede cancelar la descarga en algunos navegadores.
-  setTimeout(() => URL.revokeObjectURL(url), 10_000)
+  function hojaCambios(cambios: CambioExport[]) {
+    const ws = wb.addWorksheet('Auditoría', {
+      views: [{ state: 'frozen', ySplit: 5, showGridLines: false }],
+      pageSetup: { orientation: 'landscape', paperSize: 9, fitToPage: true, fitToWidth: 1, fitToHeight: 0, margins: MARGENES },
+    })
+    ws.columns = [17, 26, 30, 14, 26, 14, 14, 45, 45].map((width) => ({ width }))
+    encabezado(ws, logo, ['Historial de cambios de respuestas', ...params.titulos.slice(1)], 'C', 'I')
+    filaTitulos(ws, 5, [
+      'Fecha',
+      'Usuario',
+      'Servicio',
+      'No.',
+      'Origen',
+      'Antes',
+      'Después',
+      'Observación anterior',
+      'Observación nueva',
+    ])
+    cambios.forEach((c, i) => {
+      const row = ws.getRow(6 + i)
+      row.values = [
+        c.fecha,
+        c.usuario,
+        c.servicio,
+        c.numeral,
+        c.origen,
+        c.respuestaAnterior ? ETIQUETA_RESPUESTA[c.respuestaAnterior] : '',
+        c.respuestaNueva ? ETIQUETA_RESPUESTA[c.respuestaNueva] : '',
+        c.observacionAnterior,
+        c.observacionNueva,
+      ]
+      row.height = Math.min(
+        409,
+        4 + 13.5 * Math.max(lineas(c.observacionAnterior, 46), lineas(c.observacionNueva, 46), lineas(c.servicio, 30)),
+      )
+      for (let col = 1; col <= 9; col++) {
+        row.getCell(col).alignment = { vertical: 'top', wrapText: true }
+        row.getCell(col).border = { bottom: BORDE }
+        row.getCell(col).font = { size: 10, color: { argb: 'FF334155' } }
+      }
+      for (const [col, r] of [
+        [6, c.respuestaAnterior],
+        [7, c.respuestaNueva],
+      ] as const) {
+        if (!r) continue
+        row.getCell(col).fill = relleno(FILL_RESPUESTA[r])
+        row.getCell(col).font = { size: 10, bold: true, color: { argb: FONT_RESPUESTA[r] } }
+      }
+    })
+    if (cambios.length === 0) ws.getCell('A6').value = 'Sin cambios registrados.'
+    else ws.autoFilter = { from: { row: 5, column: 1 }, to: { row: 5 + cambios.length, column: 9 } }
+  }
+
+  await descargar(wb, params.nombreArchivo)
 }

@@ -10,6 +10,8 @@ import { Boton, Modal, SelectorMultiple, Spinner } from '../ui/ui'
 type Arrastre = { criterioId: number; respuesta: Respuesta; observacion: string | null }
 type Origen = {
   resolucion: ResolucionKey
+  procesoId: string
+  codigo: string
   empresaId: number
   sedeId: number
   empresa: string
@@ -51,6 +53,8 @@ export default function ModalClonar({
   const [modalidad, setModalidad] = useState<string[]>([])
   const [complejidad, setComplejidad] = useState<string[]>([])
   const [yaExiste, setYaExiste] = useState(false)
+  // true = la copia inicia otra autoevaluación, con su propio código.
+  const [procesoNuevo, setProcesoNuevo] = useState(false)
 
   const [guardando, setGuardando] = useState(false)
   const [error, setError] = useState('')
@@ -63,7 +67,7 @@ export default function ModalClonar({
     async function cargar() {
       const { data: cab, error: errorCab } = await supabase
         .from('autoevaluaciones')
-        .select('*, empresa:empresas(nombre), sede:sedes(nombre)')
+        .select('*, empresa:empresas(nombre), sede:sedes(nombre), proceso:autoevaluaciones_procesos(codigo)')
         .eq('id', origenId)
         .single()
       if (errorCab || !cab) throw new Error('cabecera')
@@ -106,6 +110,8 @@ export default function ModalClonar({
       setLugar(cab.lugar ?? '')
       setOrigen({
         resolucion,
+        procesoId: cab.proceso_id,
+        codigo: cab.proceso?.codigo ?? '—',
         empresaId: cab.empresa_id,
         sedeId: cab.sede_id,
         empresa: cab.empresa?.nombre ?? '—',
@@ -128,8 +134,8 @@ export default function ModalClonar({
     }
   }, [origenId])
 
-  // Al elegir Servicio: opciones de Modalidad/Complejidad y aviso si ya hay
-  // otra auto-evaluación con la misma Empresa, Sede y Servicio.
+  // Al elegir Servicio: opciones de Modalidad/Complejidad y aviso si el
+  // servicio ya está en la autoevaluación de origen.
   useEffect(() => {
     setModalidad([])
     setComplejidad([])
@@ -144,9 +150,7 @@ export default function ModalClonar({
       supabase
         .from('autoevaluaciones')
         .select('id')
-        .eq('empresa_id', origen.empresaId)
-        .eq('sede_id', origen.sedeId)
-        .eq('resolucion', origen.resolucion)
+        .eq('proceso_id', origen.procesoId)
         .eq(cfg.columnaServicioId, servicioId)
         .limit(1),
     ]).then(([opciones, otras]) => {
@@ -171,6 +175,20 @@ export default function ModalClonar({
 
     let id = creadaId
     if (!id) {
+      let procesoId = origen.procesoId
+      if (procesoNuevo) {
+        const { data: nuevo, error: errorProceso } = await supabase.rpc('crear_proceso_autoevaluacion', {
+          p_empresa: origen.empresaId,
+          p_sede: origen.sedeId,
+          p_resolucion: origen.resolucion,
+        })
+        if (errorProceso || !nuevo) {
+          setGuardando(false)
+          setError(`No se pudo clonar. ${errorProceso?.message ?? ''}`)
+          return
+        }
+        procesoId = nuevo as string
+      }
       const { data, error: errorCab } = await supabase
         .from('autoevaluaciones')
         .insert({
@@ -185,6 +203,7 @@ export default function ModalClonar({
           modalidad_filtro: modalidad.length ? modalidad : null,
           complejidad_filtro: complejidad.length ? complejidad : null,
           estado: 'borrador',
+          proceso_id: procesoId,
         })
         .select('id')
         .single()
@@ -195,6 +214,13 @@ export default function ModalClonar({
       }
       id = data.id as string
       setCreadaId(id)
+    }
+
+    // En la misma autoevaluación las hereda la base de datos; reenviarlas
+    // pisaría un cambio hecho por otro usuario mientras el modal está abierto.
+    if (!procesoNuevo) {
+      onClonada(id)
+      return
     }
 
     const { error: errorResp } = await supabase.from('autoevaluaciones_respuestas').upsert(
@@ -271,6 +297,17 @@ export default function ModalClonar({
               <div className="campo bg-slate-50 py-1.5 text-slate-500">{origen.sede}</div>
             </div>
             <label className="sm:col-span-2">
+              <span className="mb-1 block font-medium text-slate-600">Autoevaluación</span>
+              <select
+                value={procesoNuevo ? 'nueva' : 'misma'}
+                onChange={(e) => setProcesoNuevo(e.target.value === 'nueva')}
+                className="campo py-1.5"
+              >
+                <option value="misma">{origen.codigo} (la misma del origen)</option>
+                <option value="nueva">Iniciar una autoevaluación nueva</option>
+              </select>
+            </label>
+            <label className="sm:col-span-2">
               <span className="mb-1 block font-medium text-slate-600">Servicio a evaluar</span>
               <select
                 value={servicioId ?? ''}
@@ -321,9 +358,9 @@ export default function ModalClonar({
               </>
             )}
           </fieldset>
-          {yaExiste && !creadaId && (
+          {yaExiste && !procesoNuevo && !creadaId && (
             <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">
-              Ya existe una auto-evaluación de este servicio en la misma Empresa y Sede. Si continúas se creará otra.
+              Este servicio ya está en {origen.codigo}. Elige otro servicio o inicia una autoevaluación nueva.
             </p>
           )}
           {error && (
@@ -337,7 +374,7 @@ export default function ModalClonar({
             </Boton>
             <Boton
               onClick={clonar}
-              disabled={guardando || !servicioId || !periodicidadId || !fecha}
+              disabled={guardando || !servicioId || !periodicidadId || !fecha || (yaExiste && !procesoNuevo && !creadaId)}
               className="flex-1"
             >
               {guardando ? 'Clonando…' : creadaId ? 'Reintentar' : 'Clonar'}
