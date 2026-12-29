@@ -103,7 +103,10 @@ export default function Historial() {
   const [cargando, setCargando] = useState(true)
   const [filtroEstado, setFiltroEstado] = useState<'todos' | 'borrador' | 'finalizada'>('todos')
   const [filtroResolucion, setFiltroResolucion] = useState<'todas' | ResolucionKey>('todas')
-  const [busqueda, setBusqueda] = useState('')
+  const [filtroEmpresa, setFiltroEmpresa] = useState('')
+  const [filtroSede, setFiltroSede] = useState('')
+  const [filtroServicio, setFiltroServicio] = useState('')
+  const [filtroCodigo, setFiltroCodigo] = useState('')
   const [eliminando, setEliminando] = useState<Fila | null>(null)
   const [clonando, setClonando] = useState<Fila | null>(null)
   const [sinNovedades, setSinNovedades] = useState(false)
@@ -251,12 +254,27 @@ export default function Historial() {
     cargar()
   }
 
-  const filtradas = filas.filter((f) => {
-    if (filtroEstado !== 'todos' && f.estado !== filtroEstado) return false
-    if (filtroResolucion !== 'todas' && f.resolucion !== filtroResolucion) return false
-    if (busqueda && !`${f.proceso.codigo} ${nombreServicio(f)}`.toLowerCase().includes(busqueda.toLowerCase())) return false
-    return true
-  })
+  // Las opciones salen de lo registrado; cada lista se limita a lo que
+  // permiten los demás filtros para no ofrecer combinaciones vacías.
+  const selectores = [
+    { etiqueta: 'ID', todos: 'Todos', valor: filtroCodigo, cambiar: setFiltroCodigo, de: (f: Fila) => f.proceso.codigo },
+    { etiqueta: 'Empresa', todos: 'Todas', valor: filtroEmpresa, cambiar: setFiltroEmpresa, de: (f: Fila) => f.empresa?.nombre ?? '—' },
+    { etiqueta: 'Sede', todos: 'Todas', valor: filtroSede, cambiar: setFiltroSede, de: (f: Fila) => f.sede?.nombre ?? '—' },
+    { etiqueta: 'Servicio', todos: 'Todos', valor: filtroServicio, cambiar: setFiltroServicio, de: nombreServicio },
+  ]
+  const cumpleSelectores = (f: Fila, excepto?: string) =>
+    selectores.every((s) => s.etiqueta === excepto || !s.valor || s.de(f) === s.valor)
+  const cumpleEstado = (f: Fila) =>
+    (filtroEstado === 'todos' || f.estado === filtroEstado) &&
+    (filtroResolucion === 'todas' || f.resolucion === filtroResolucion)
+  const hayFiltros = selectores.some((s) => s.valor) || filtroEstado !== 'todos' || filtroResolucion !== 'todas'
+  function limpiarFiltros() {
+    selectores.forEach((s) => s.cambiar(''))
+    setFiltroEstado('todos')
+    setFiltroResolucion('todas')
+  }
+
+  const filtradas = filas.filter((f) => cumpleEstado(f) && cumpleSelectores(f))
   // Una autoevaluación (código AE-…) agrupa varios servicios.
   const grupos = Array.from(new Set(filtradas.map((f) => f.proceso.id))).map((id) => {
     const servicios = filtradas.filter((f) => f.proceso.id === id)
@@ -282,10 +300,27 @@ export default function Historial() {
       <PageHeader titulo="Auto-Evaluaciones" />
 
       <FilterBar sticky className="top-0">
-        <label className="text-xs">
-          <span className="mb-1 block font-medium text-slate-600">Buscar código o servicio</span>
-          <input value={busqueda} onChange={(e) => setBusqueda(e.target.value)} className="campo" />
-        </label>
+        {selectores.map((sel) => {
+          const opciones = new Set(
+            filas.filter((f) => cumpleEstado(f) && cumpleSelectores(f, sel.etiqueta)).map(sel.de),
+          )
+          if (sel.valor) opciones.add(sel.valor)
+          return (
+            <label key={sel.etiqueta} className="text-xs">
+              <span className="mb-1 block font-medium text-slate-600">{sel.etiqueta}</span>
+              <select value={sel.valor} onChange={(e) => sel.cambiar(e.target.value)} className="campo max-w-56">
+                <option value="">{sel.todos}</option>
+                {Array.from(opciones)
+                  .sort((a, b) => a.localeCompare(b))
+                  .map((o) => (
+                    <option key={o} value={o}>
+                      {o}
+                    </option>
+                  ))}
+              </select>
+            </label>
+          )
+        })}
         <label className="text-xs">
           <span className="mb-1 block font-medium text-slate-600">Resolución</span>
           <select
@@ -313,6 +348,9 @@ export default function Historial() {
             <option value="finalizada">Finalizada</option>
           </select>
         </label>
+        <Boton variante="secundario" onClick={limpiarFiltros} disabled={!hayFiltros}>
+          Limpiar filtros
+        </Boton>
       </FilterBar>
 
       <Card>

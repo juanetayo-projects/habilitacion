@@ -139,13 +139,13 @@ export default function ModalSeguimiento({
             <div className="text-slate-500">
               {servicio} · {hallazgo.estandar}
             </div>
-            <div>
-              <span className="font-medium text-slate-600">Pregunta</span>
-              <p className="mt-0.5 whitespace-pre-line text-slate-800">{hallazgo.pregunta}</p>
+            <div className="rounded-lg border-l-4 border-azul2 bg-blue-100 px-3 py-2">
+              <span className="font-bold text-azul">Pregunta</span>
+              <p className="mt-0.5 whitespace-pre-line text-azul">{hallazgo.pregunta}</p>
             </div>
-            <div>
-              <span className="font-medium text-slate-600">Hallazgo: No cumple</span>
-              <p className="mt-0.5 whitespace-pre-line text-slate-800">
+            <div className="rounded-lg border-l-4 border-red-600 bg-red-50 px-3 py-2">
+              <span className="font-bold text-red-800">Hallazgo: No cumple</span>
+              <p className="mt-0.5 whitespace-pre-line text-red-900">
                 {hallazgo.hallazgo ?? 'La auto-evaluación no tiene observación en esta pregunta.'}
               </p>
             </div>
