@@ -66,7 +66,8 @@ type AutoevaluacionFila = {
 
 // Conteos de Cumple/No Cumple/No Aplica — totales de la auto-evaluación y
 // desglosados por Estándar (punto 10 del pedido 2026-08-28). Los % son sobre
-// el total de preguntas YA RESPONDIDAS de esa fila/Estándar (no sobre el
+// las preguntas YA RESPONDIDAS que aplican, sin contar "No Aplica" (pedido
+// 2026-12-29), de esa fila/Estándar (no sobre el
 // total de criterios aplicables, que exigiría replicar en el Dashboard toda
 // la lógica de filtrado por Modalidad/Complejidad de NuevaAutoevaluacion).
 type ConteoRespuestas = { cumple: number; no_cumple: number; no_aplica: number; total: number }
@@ -81,6 +82,14 @@ function sumarRespuesta(c: ConteoRespuestas, r: string) {
 }
 function porcentaje(n: number, total: number) {
   return total > 0 ? Math.round((n / total) * 100) : 0
+}
+
+function aplicables(c: ConteoRespuestas) {
+  return c.total - c.no_aplica
+}
+// "12 (69%)"; sin porcentaje cuando todo lo respondido es "No Aplica".
+function conPorcentaje(n: number, c: ConteoRespuestas) {
+  return aplicables(c) > 0 ? `${n} (${porcentaje(n, aplicables(c))}%)` : `${n}`
 }
 
 // Color de una celda del mapa de calor según % Cumple: rojo (0%) -> ámbar
@@ -260,6 +269,8 @@ export default function Dashboard() {
         .from('autoevaluaciones_respuestas')
         .select(columnasDesglose)
         .in('autoevaluacion_id', ids)
+        // Sin orden fijo, las páginas pueden repetir u omitir filas.
+        .order('id')
         .range(desde, desde + TAMANO_PAGINA - 1)
       const pagina = (data as unknown as typeof filas) ?? []
       filas.push(...pagina)
@@ -467,8 +478,9 @@ export default function Dashboard() {
     }
   }
 
-  const total = resumen ? resumen.totalCumple + resumen.totalNoCumple + resumen.totalNoAplica : 0
-  const pct = (n: number) => (total > 0 ? Math.round((n / total) * 100) : 0)
+  // "No Aplica" no cuenta en el porcentaje; se muestra como cantidad.
+  const totalAplicables = resumen ? resumen.totalCumple + resumen.totalNoCumple : 0
+  const pct = (n: number) => (totalAplicables > 0 ? `${porcentaje(n, totalAplicables)}%` : '—')
 
   // El filtro de Grupo acota en el cliente las gráficas de Estándar/
   // Complejidad — le da dinamismo sin ida y vuelta a Supabase (ya se trajo
@@ -542,23 +554,23 @@ export default function Dashboard() {
           <div className="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
             <MetricCard
               titulo="Cumple"
-              valor={`${pct(resumen?.totalCumple ?? 0)}%`}
+              valor={pct(resumen?.totalCumple ?? 0)}
               icono={<ClipboardCheck size={16} />}
               sub={`${resumen?.totalCumple ?? 0} criterios`}
               tono="exito"
             />
             <MetricCard
               titulo="No cumple"
-              valor={`${pct(resumen?.totalNoCumple ?? 0)}%`}
+              valor={pct(resumen?.totalNoCumple ?? 0)}
               icono={<ClipboardX size={16} />}
               sub={`${resumen?.totalNoCumple ?? 0} criterios`}
               tono="peligro"
             />
             <MetricCard
               titulo="No aplica"
-              valor={`${pct(resumen?.totalNoAplica ?? 0)}%`}
+              valor={resumen?.totalNoAplica ?? 0}
               icono={<CircleSlash size={16} />}
-              sub={`${resumen?.totalNoAplica ?? 0} criterios`}
+              sub="Criterios, no cuentan en el %"
               tono="advertencia"
             />
             <MetricCard
@@ -807,7 +819,8 @@ export default function Dashboard() {
                   <Card>
                     <h3 className="mb-1 text-sm font-semibold text-slate-700">Detalle de auto-evaluaciones</h3>
                     <p className="mb-3 text-xs text-slate-500">
-                      % Cumple/No Cumple/No Aplica calculado sobre las preguntas ya respondidas de cada fila. Click en{' '}
+                      % Cumple/No Cumple calculado sobre las preguntas ya respondidas de cada fila, sin contar No Aplica. Click
+                      en{' '}
                       <ChevronRight size={11} className="inline" /> para ver el desglose por Estándar.
                     </p>
                     {autoevaluacionesPanel.length === 0 ? (
@@ -872,13 +885,13 @@ export default function Dashboard() {
                                       {a.habilitada ? <Badge tono="info">Habilitada</Badge> : <span className="text-xs text-slate-400">—</span>}
                                     </td>
                                     <td className="py-1 pr-3 text-right text-emerald-600">
-                                      {t.cumple} ({porcentaje(t.cumple, t.total)}%)
+                                      {conPorcentaje(t.cumple, t)}
                                     </td>
                                     <td className="py-1 pr-3 text-right text-red-600">
-                                      {t.no_cumple} ({porcentaje(t.no_cumple, t.total)}%)
+                                      {conPorcentaje(t.no_cumple, t)}
                                     </td>
                                     <td className="py-1 pr-3 text-right text-slate-500">
-                                      {t.no_aplica} ({porcentaje(t.no_aplica, t.total)}%)
+                                      {t.no_aplica}
                                     </td>
                                   </tr>
                                   {expandida && (
@@ -938,20 +951,22 @@ export default function Dashboard() {
                                 {heatmapEstandares.map((est) => {
                                   const c = heatmapSedeEstandar[sede]?.[est]
                                   const total = c?.total ?? 0
-                                  const pct = c ? porcentaje(c.cumple, total) : 0
+                                  const evaluables = c ? aplicables(c) : 0
+                                  const pct = c ? porcentaje(c.cumple, evaluables) : 0
+                                  const texto = total === 0 ? '—' : evaluables === 0 ? 'N/A' : `${pct}%`
                                   return (
                                     <td key={est} className="p-0 text-center">
                                       <button
                                         type="button"
                                         disabled={total === 0}
                                         onClick={() => setCeldaHeatmap({ sede, estandar: est })}
-                                        title={`${sede} · ${est}: ${total === 0 ? 'sin datos respondidas' : `${pct}% Cumple`}`}
-                                        style={{ background: total === 0 ? '#f1f5f9' : colorCalor(pct) }}
+                                        title={`${sede} · ${est}: ${total === 0 ? 'sin preguntas respondidas' : evaluables === 0 ? 'todo No Aplica' : `${pct}% Cumple`}`}
+                                        style={{ background: total === 0 ? '#f1f5f9' : evaluables === 0 ? '#64748b' : colorCalor(pct) }}
                                         className={`flex h-8 w-[52px] items-center justify-center rounded-md text-xs font-semibold transition-transform ${
                                           total === 0 ? 'text-slate-300' : 'text-white hover:scale-105'
                                         }`}
                                       >
-                                        {total === 0 ? '—' : `${pct}%`}
+                                        {texto}
                                       </button>
                                     </td>
                                   )
@@ -1104,22 +1119,23 @@ export default function Dashboard() {
         {celdaHeatmap &&
           (() => {
             const c = heatmapSedeEstandar[celdaHeatmap.sede]?.[celdaHeatmap.estandar] ?? conteoVacio()
-            const filasDetalle: { etiqueta: string; valor: number; color: string }[] = [
-              { etiqueta: 'Cumple', valor: c.cumple, color: 'text-emerald-600' },
-              { etiqueta: 'No Cumple', valor: c.no_cumple, color: 'text-red-600' },
-              { etiqueta: 'No Aplica', valor: c.no_aplica, color: 'text-slate-500' },
+            const filasDetalle: { etiqueta: string; valor: string; color: string }[] = [
+              { etiqueta: 'Cumple', valor: conPorcentaje(c.cumple, c), color: 'text-emerald-600' },
+              { etiqueta: 'No Cumple', valor: conPorcentaje(c.no_cumple, c), color: 'text-red-600' },
+              { etiqueta: 'No Aplica', valor: String(c.no_aplica), color: 'text-slate-500' },
             ]
             return (
               <div className="flex flex-col gap-3">
                 <div className="flex items-center gap-3 rounded-lg bg-slate-50 p-3">
                   <div
                     className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg text-xs font-bold text-white"
-                    style={{ background: c.total === 0 ? '#cbd5e1' : colorCalor(porcentaje(c.cumple, c.total)) }}
+                    style={{ background: aplicables(c) === 0 ? '#64748b' : colorCalor(porcentaje(c.cumple, aplicables(c))) }}
                   >
-                    {c.total === 0 ? '—' : `${porcentaje(c.cumple, c.total)}%`}
+                    {aplicables(c) === 0 ? 'N/A' : `${porcentaje(c.cumple, aplicables(c))}%`}
                   </div>
                   <div className="text-xs text-slate-600">
-                    {c.total.toLocaleString()} preguntas respondidas en esta combinación de Sede/Estándar.
+                    {c.total.toLocaleString()} preguntas respondidas en esta combinación de Sede/Estándar;{' '}
+                    {aplicables(c).toLocaleString()} cuentan en el porcentaje.
                   </div>
                 </div>
                 <div className="flex flex-col gap-1.5">
@@ -1127,7 +1143,7 @@ export default function Dashboard() {
                     <div key={f.etiqueta} className="flex items-center justify-between text-xs">
                       <span className="text-slate-600">{f.etiqueta}</span>
                       <span className={`font-semibold ${f.color}`}>
-                        {f.valor} ({porcentaje(f.valor, c.total)}%)
+                        {f.valor}
                       </span>
                     </div>
                   ))}
@@ -1162,13 +1178,13 @@ function DesgloseEstandar({ datos }: { datos: Record<string, ConteoRespuestas> }
           <tr key={estandar}>
             <td className="py-1 pr-4 font-medium text-slate-600">{estandar.replace('Estándar de ', '')}</td>
             <td className="py-1 pr-4 text-right text-emerald-600">
-              {c.cumple} ({porcentaje(c.cumple, c.total)}%)
+              {conPorcentaje(c.cumple, c)}
             </td>
             <td className="py-1 pr-4 text-right text-red-600">
-              {c.no_cumple} ({porcentaje(c.no_cumple, c.total)}%)
+              {conPorcentaje(c.no_cumple, c)}
             </td>
             <td className="py-1 pr-4 text-right text-slate-500">
-              {c.no_aplica} ({porcentaje(c.no_aplica, c.total)}%)
+              {c.no_aplica}
             </td>
           </tr>
         ))}
