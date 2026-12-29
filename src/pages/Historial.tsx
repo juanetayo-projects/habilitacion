@@ -1,9 +1,10 @@
 import { Fragment, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Copy, FileDown, ListChecks, ShieldCheck, Trash2, X, FileWarning, Paperclip } from 'lucide-react'
+import { Copy, FileDown, ListChecks, Plus, ShieldCheck, Trash2, X, FileWarning, Paperclip } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../lib/auth'
 import { Badge, Boton, Card, FilterBar, Modal, PageHeader, Spinner } from '../components/ui/ui'
+import ModalAgregarServicios from '../components/autoevaluacion/ModalAgregarServicios'
 import ModalClonar from '../components/autoevaluacion/ModalClonar'
 import { RESOLUCIONES, RESOLUCION_KEYS, type ResolucionKey } from '../domain/resoluciones'
 
@@ -109,6 +110,8 @@ export default function Historial() {
   const [filtroCodigo, setFiltroCodigo] = useState('')
   const [eliminando, setEliminando] = useState<Fila | null>(null)
   const [clonando, setClonando] = useState<Fila | null>(null)
+  // Autoevaluación (proceso) a la que se le agregan servicios.
+  const [agregandoA, setAgregandoA] = useState<string | null>(null)
   const [sinNovedades, setSinNovedades] = useState(false)
   const [exportando, setExportando] = useState('')
   const [errorExportar, setErrorExportar] = useState('')
@@ -386,7 +389,13 @@ export default function Historial() {
                           {g.servicios.length === g.total ? g.total : `${g.servicios.length} de ${g.total}`}{' '}
                           {g.total === 1 ? 'servicio' : 'servicios'}
                         </span>
-                        <span className="ml-auto flex gap-4">
+                        <span className="ml-auto flex flex-wrap gap-x-4 gap-y-1">
+                          <button
+                            onClick={() => setAgregandoA(g.id)}
+                            className="flex items-center gap-1 font-medium text-azul2 hover:underline"
+                          >
+                            <Plus size={14} /> Agregar servicios
+                          </button>
                           <button
                             onClick={() => navigate(`/seguimiento/${g.id}`)}
                             className="flex items-center gap-1 font-medium text-azul2 hover:underline"
@@ -622,6 +631,10 @@ export default function Historial() {
           </Boton>
         </div>
       </Modal>
+
+      {agregandoA && (
+        <ModalAgregarServicios procesoId={agregandoA} onClose={() => setAgregandoA(null)} onAgregados={cargar} />
+      )}
 
       {clonando && (
         <ModalClonar
