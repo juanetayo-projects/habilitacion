@@ -36,7 +36,9 @@ export type CriterioExport = {
   respuesta: Respuesta | null
   observacion: string
 }
-export type GrupoExport = { estandar: string; items: CriterioExport[] }
+export type GrupoExport = { estandar: string; titulo: string; items: CriterioExport[] }
+// titulo null = sin encabezado de bloque (ISO 9001).
+export type BloqueExport = { titulo: string | null; grupos: GrupoExport[] }
 
 export async function exportarAutoevaluacionExcel(params: {
   empresa: string
@@ -53,7 +55,8 @@ export async function exportarAutoevaluacionExcel(params: {
   noAplica: number
   diligenciados: number
   total: number
-  grupos: GrupoExport[]
+  resolucion: string
+  bloques: BloqueExport[]
   logoUrl?: string
 }) {
   const ExcelJS = (await import('exceljs')).default
@@ -65,7 +68,7 @@ export async function exportarAutoevaluacionExcel(params: {
   })
   // Agrupación nativa de filas de Excel (los +/- del margen izquierdo): la
   // cabecera de cada Estándar queda en outlineLevel 0 y sirve de resumen;
-  // las filas de criterios van en nivel 1. summaryBelow:false porque la
+  // las filas de criterios van en nivel 1 (un nivel más si hay bloques). summaryBelow:false porque la
   // cabecera está ARRIBA del grupo, no abajo.
   ws.properties.outlineProperties = { summaryBelow: false, summaryRight: false }
 
@@ -91,7 +94,7 @@ export async function exportarAutoevaluacionExcel(params: {
   ws.getRow(2).height = 22
   ws.mergeCells('B1:D2')
   const titulo = ws.getCell('B1')
-  titulo.value = 'Auto-evaluación Habilitación — Resolución 1732'
+  titulo.value = `Auto-evaluación — ${params.resolucion}`
   titulo.font = { size: 15, bold: true, color: { argb: `FF${AZUL}` } }
   titulo.alignment = { vertical: 'middle' }
 
@@ -128,48 +131,62 @@ export async function exportarAutoevaluacionExcel(params: {
   }
   fila++
 
-  for (const grupo of params.grupos) {
-    const colorHex = COLORES_ESTANDAR_HEX[grupo.estandar] ?? COLOR_ESTANDAR_DEFECTO
-    ws.mergeCells(`A${fila}:D${fila}`)
-    const cabecera = ws.getCell(`A${fila}`)
-    cabecera.value = `${grupo.estandar}  (${grupo.items.length} criterios)`
-    cabecera.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: `FF${colorHex}` } }
-    cabecera.font = { color: { argb: 'FFFFFFFF' }, bold: true, size: 11 }
-    cabecera.alignment = { vertical: 'middle' }
-    ws.getRow(fila).height = 20
-    fila++
-
-    const filaEncabezados = ws.getRow(fila)
-    filaEncabezados.values = ['No.', 'Criterio', 'Respuesta', 'Observación']
-    filaEncabezados.eachCell((cell) => {
-      cell.font = { bold: true, color: { argb: 'FF334155' } }
-      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } }
-    })
-    fila++
-
-    for (const item of grupo.items) {
-      const row = ws.getRow(fila)
-      row.outlineLevel = 1
-      row.getCell(1).value = item.numeroMostrado
-      row.getCell(2).value = item.criterio
-      row.getCell(2).alignment = { wrapText: true, vertical: 'top' }
-      row.getCell(4).value = item.observacion || ''
-      row.getCell(4).alignment = { wrapText: true, vertical: 'top' }
-
-      const celdaRespuesta = row.getCell(3)
-      if (item.respuesta) {
-        celdaRespuesta.value = ETIQUETA_RESPUESTA[item.respuesta]
-        celdaRespuesta.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: FILL_RESPUESTA[item.respuesta] } }
-        celdaRespuesta.font = { bold: true, color: { argb: FONT_RESPUESTA[item.respuesta] } }
-      } else {
-        celdaRespuesta.value = 'Pendiente'
-        celdaRespuesta.font = { italic: true, color: { argb: 'FF94A3B8' } }
-      }
-      celdaRespuesta.alignment = { vertical: 'top' }
-      row.getCell(1).alignment = { vertical: 'top' }
+  for (const bloque of params.bloques) {
+    const nivel = bloque.titulo ? 1 : 0
+    if (bloque.titulo) {
+      ws.mergeCells(`A${fila}:D${fila}`)
+      const cabeceraBloque = ws.getCell(`A${fila}`)
+      cabeceraBloque.value = `${bloque.titulo}  (${bloque.grupos.reduce((n, g) => n + g.items.length, 0)} criterios)`
+      cabeceraBloque.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: `FF${AZUL}` } }
+      cabeceraBloque.font = { color: { argb: 'FFFFFFFF' }, bold: true, size: 13 }
+      cabeceraBloque.alignment = { vertical: 'middle' }
+      ws.getRow(fila).height = 26
       fila++
     }
-    fila++
+    for (const grupo of bloque.grupos) {
+      const colorHex = COLORES_ESTANDAR_HEX[grupo.estandar] ?? COLOR_ESTANDAR_DEFECTO
+      ws.mergeCells(`A${fila}:D${fila}`)
+      const cabecera = ws.getCell(`A${fila}`)
+      cabecera.value = `${grupo.titulo}  (${grupo.items.length} criterios)`
+      cabecera.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: `FF${colorHex}` } }
+      cabecera.font = { color: { argb: 'FFFFFFFF' }, bold: true, size: 11 }
+      cabecera.alignment = { vertical: 'middle' }
+      ws.getRow(fila).height = 20
+      ws.getRow(fila).outlineLevel = nivel
+      fila++
+
+      const filaEncabezados = ws.getRow(fila)
+      filaEncabezados.values = ['No.', 'Criterio', 'Respuesta', 'Observación']
+      filaEncabezados.eachCell((cell) => {
+        cell.font = { bold: true, color: { argb: 'FF334155' } }
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } }
+      })
+      fila++
+
+      for (const item of grupo.items) {
+        const row = ws.getRow(fila)
+        row.outlineLevel = nivel + 1
+        row.getCell(1).value = item.numeroMostrado
+        row.getCell(2).value = item.criterio
+        row.getCell(2).alignment = { wrapText: true, vertical: 'top' }
+        row.getCell(4).value = item.observacion || ''
+        row.getCell(4).alignment = { wrapText: true, vertical: 'top' }
+
+        const celdaRespuesta = row.getCell(3)
+        if (item.respuesta) {
+          celdaRespuesta.value = ETIQUETA_RESPUESTA[item.respuesta]
+          celdaRespuesta.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: FILL_RESPUESTA[item.respuesta] } }
+          celdaRespuesta.font = { bold: true, color: { argb: FONT_RESPUESTA[item.respuesta] } }
+        } else {
+          celdaRespuesta.value = 'Pendiente'
+          celdaRespuesta.font = { italic: true, color: { argb: 'FF94A3B8' } }
+        }
+        celdaRespuesta.alignment = { vertical: 'top' }
+        row.getCell(1).alignment = { vertical: 'top' }
+        fila++
+      }
+      fila++
+    }
   }
 
   const buf = await wb.xlsx.writeBuffer()

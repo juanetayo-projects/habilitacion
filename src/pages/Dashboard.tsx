@@ -21,7 +21,7 @@ import {
 } from 'recharts'
 import { supabase } from '../lib/supabase'
 import { Badge, Boton, Card, FilterBar, MetricCard, Modal, PageHeader, Spinner } from '../components/ui/ui'
-import { RESOLUCIONES, RESOLUCION_KEYS, type ResolucionKey } from '../domain/resoluciones'
+import { RESOLUCIONES, RESOLUCION_KEYS, obtenerServicioUniversalId, type ResolucionKey } from '../domain/resoluciones'
 
 type ResumenAutoevaluacion = {
   id: string
@@ -98,6 +98,33 @@ function conPorcentaje(n: number, c: ConteoRespuestas) {
 function colorCalor(pct: number) {
   const hue = Math.round((pct / 100) * 130)
   return `hsl(${hue}deg 68% 42%)`
+}
+
+// El 11.1 (Res. 3100) / Cap. 5 (Res. 1732) se muestra separado de los
+// Estándares propios de cada servicio: la clave de agregación lleva el bloque
+// porque el mismo Estándar existe en ambos ("universal|Estándar de Dotación").
+type ClaveBloque = 'universal' | 'propio'
+function separarClave(clave: string): { bloque: ClaveBloque; estandar: string } {
+  const i = clave.indexOf('|')
+  return { bloque: clave.slice(0, i) as ClaveBloque, estandar: clave.slice(i + 1) }
+}
+function tituloBloque(bloque: ClaveBloque, resolucion: ResolucionKey) {
+  return bloque === 'universal' ? `${RESOLUCIONES[resolucion].labelUniversal} · Todos los servicios` : 'Propios del servicio'
+}
+// Orden de los Estándares en la norma; los de ISO 9001 (sin coincidencia)
+// quedan por su numeral.
+const ORDEN_ESTANDAR = ['Talento', 'Infraestructura', 'Dotación', 'Medicamentos', 'Procesos', 'Historia', 'Interdependencia']
+function compararClaves(a: string, b: string) {
+  const x = separarClave(a)
+  const y = separarClave(b)
+  if (x.bloque !== y.bloque) return x.bloque === 'universal' ? -1 : 1
+  const orden = (e: string) => ORDEN_ESTANDAR.findIndex((p) => e.startsWith(`Estándar de ${p}`))
+  return orden(x.estandar) - orden(y.estandar) || x.estandar.localeCompare(y.estandar, undefined, { numeric: true })
+}
+function agruparClaves(claves: string[]) {
+  return (['universal', 'propio'] as const)
+    .map((bloque) => ({ bloque, claves: claves.filter((k) => separarClave(k).bloque === bloque) }))
+    .filter((b) => b.claves.length > 0)
 }
 
 // Encabezado corto de columna del heatmap: quita el prefijo "Estándar de "
@@ -261,9 +288,10 @@ export default function Dashboard() {
     }
     const idASede = new Map(filasPanel.map((f) => [f.id, f.sede?.nombre ?? 'Sin sede']))
     const cfg = RESOLUCIONES[resolucion]
-    const columnasDesglose: string = `autoevaluacion_id, respuesta, criterio:${cfg.tablaCriterios}(estandar)`
+    const universalId = cfg.tieneUniversal === false ? null : await obtenerServicioUniversalId(resolucion)
+    const columnasDesglose: string = `autoevaluacion_id, respuesta, criterio:${cfg.tablaCriterios}(estandar, servicio_id:${cfg.columnaServicioId})`
     const TAMANO_PAGINA = 1000
-    const filas: { autoevaluacion_id: string; respuesta: string; criterio: { estandar: string } | null }[] = []
+    const filas: { autoevaluacion_id: string; respuesta: string; criterio: { estandar: string; servicio_id: number } | null }[] = []
     for (let desde = 0; ; desde += TAMANO_PAGINA) {
       const { data } = await supabase
         .from('autoevaluaciones_respuestas')
@@ -281,7 +309,8 @@ export default function Dashboard() {
     const porEstandar: Record<string, Record<string, ConteoRespuestas>> = {}
     const porSedeEstandar: Record<string, Record<string, ConteoRespuestas>> = {}
     for (const f of filas) {
-      const estandar = f.criterio?.estandar ?? 'Sin estándar'
+      const bloque: ClaveBloque = universalId != null && f.criterio?.servicio_id === universalId ? 'universal' : 'propio'
+      const estandar = `${bloque}|${f.criterio?.estandar ?? 'Sin estándar'}`
       if (!totales[f.autoevaluacion_id]) totales[f.autoevaluacion_id] = conteoVacio()
       sumarRespuesta(totales[f.autoevaluacion_id], f.respuesta)
 
@@ -338,10 +367,8 @@ export default function Dashboard() {
         ]
       : [{ name: 'Sin datos', value: 1 }]
 
-  // Ejes del mapa de calor Sede × Estándar: sedes en el orden del catálogo
-  // (constante entre resoluciones/filtros); estándares en el orden de
-  // aparición dentro de los datos ya agregados (evita alfabetizar frases
-  // largas de ISO 9001 y mantiene el orden natural del documento fuente).
+  // Ejes del mapa de calor Sede × Estándar: sedes en el orden del catálogo;
+  // estándares por bloque y en el orden de la norma (compararClaves).
   const heatmapSedes = useMemo(
     () => sedes.map((s) => s.nombre).filter((nombre) => heatmapSedeEstandar[nombre]),
     [sedes, heatmapSedeEstandar],
@@ -357,7 +384,7 @@ export default function Dashboard() {
         }
       }
     }
-    return orden.sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
+    return orden.sort(compararClaves)
   }, [heatmapSedeEstandar])
 
   // El proyecto de Supabase tiene un tope de 1.000 filas por consulta
@@ -901,7 +928,11 @@ export default function Dashboard() {
                                           de arriba, no una fila más de la tabla. */}
                                       <td colSpan={11} className="py-2 pl-8 pr-4">
                                         <div className="border-l-2 border-azul/30 pl-3">
-                                          <DesgloseEstandar datos={desglosePorEstandar[a.id] ?? {}} />
+                                          <DesgloseEstandar
+                                            datos={desglosePorEstandar[a.id] ?? {}}
+                                            resolucion={resolucion}
+                                            servicio={a.servicio?.nombre ?? 'Propios del servicio'}
+                                          />
                                         </div>
                                       </td>
                                     </tr>
@@ -929,15 +960,29 @@ export default function Dashboard() {
                       <div className="overflow-x-auto">
                         <table className="border-separate border-spacing-1 text-xs">
                           <thead>
+                            {heatmapEstandares.some((est) => separarClave(est).bloque === 'universal') && (
+                              <tr>
+                                <th className="sticky left-0 bg-white" />
+                                {agruparClaves(heatmapEstandares).map((b) => (
+                                  <th
+                                    key={b.bloque}
+                                    colSpan={b.claves.length}
+                                    className={`rounded-md px-2 py-1 text-center text-[11px] font-semibold text-white ${b.bloque === 'universal' ? 'bg-azul' : 'bg-teal-700'}`}
+                                  >
+                                    {tituloBloque(b.bloque, resolucion)}
+                                  </th>
+                                ))}
+                              </tr>
+                            )}
                             <tr>
                               <th className="sticky left-0 bg-white px-2 py-1 text-left font-medium text-slate-500">Sede</th>
                               {heatmapEstandares.map((est) => (
                                 <th
                                   key={est}
-                                  title={est}
+                                  title={separarClave(est).estandar}
                                   className="min-w-[52px] px-1 py-1 text-center text-[11px] font-medium text-slate-500"
                                 >
-                                  {nombreCortoEstandar(est)}
+                                  {nombreCortoEstandar(separarClave(est).estandar)}
                                 </th>
                               ))}
                             </tr>
@@ -960,7 +1005,7 @@ export default function Dashboard() {
                                         type="button"
                                         disabled={total === 0}
                                         onClick={() => setCeldaHeatmap({ sede, estandar: est })}
-                                        title={`${sede} · ${est}: ${total === 0 ? 'sin preguntas respondidas' : evaluables === 0 ? 'todo No Aplica' : `${pct}% Cumple`}`}
+                                        title={`${sede} · ${separarClave(est).estandar}: ${total === 0 ? 'sin preguntas respondidas' : evaluables === 0 ? 'todo No Aplica' : `${pct}% Cumple`}`}
                                         style={{ background: total === 0 ? '#f1f5f9' : evaluables === 0 ? '#64748b' : colorCalor(pct) }}
                                         className={`flex h-8 w-[52px] items-center justify-center rounded-md text-xs font-semibold transition-transform ${
                                           total === 0 ? 'text-slate-300' : 'text-white hover:scale-105'
@@ -1114,7 +1159,11 @@ export default function Dashboard() {
       <Modal
         open={!!celdaHeatmap}
         onClose={() => setCeldaHeatmap(null)}
-        titulo={celdaHeatmap ? `${celdaHeatmap.sede} — ${celdaHeatmap.estandar}` : ''}
+        titulo={celdaHeatmap ? `${celdaHeatmap.sede} — ${separarClave(celdaHeatmap.estandar).estandar}${
+                RESOLUCIONES[resolucion].tieneUniversal === false
+                  ? ''
+                  : ` (${tituloBloque(separarClave(celdaHeatmap.estandar).bloque, resolucion)})`
+              }` : ''}
       >
         {celdaHeatmap &&
           (() => {
@@ -1158,8 +1207,16 @@ export default function Dashboard() {
 
 // Mini tabla de desglose por Estándar de una auto-evaluación (punto 10) —
 // se muestra al expandir una fila del panel "Detalle de auto-evaluaciones".
-function DesgloseEstandar({ datos }: { datos: Record<string, ConteoRespuestas> }) {
-  const filas = Object.entries(datos).sort((a, b) => a[0].localeCompare(b[0]))
+function DesgloseEstandar({
+  datos,
+  resolucion,
+  servicio,
+}: {
+  datos: Record<string, ConteoRespuestas>
+  resolucion: ResolucionKey
+  servicio: string
+}) {
+  const filas = Object.keys(datos).sort(compararClaves)
   if (filas.length === 0) {
     return <p className="text-xs text-slate-400">Todavía no hay preguntas respondidas en esta auto-evaluación.</p>
   }
@@ -1174,19 +1231,29 @@ function DesgloseEstandar({ datos }: { datos: Record<string, ConteoRespuestas> }
         </tr>
       </thead>
       <tbody className="divide-y divide-slate-200">
-        {filas.map(([estandar, c]) => (
-          <tr key={estandar}>
-            <td className="py-1 pr-4 font-medium text-slate-600">{estandar.replace('Estándar de ', '')}</td>
-            <td className="py-1 pr-4 text-right text-emerald-600">
-              {conPorcentaje(c.cumple, c)}
-            </td>
-            <td className="py-1 pr-4 text-right text-red-600">
-              {conPorcentaje(c.no_cumple, c)}
-            </td>
-            <td className="py-1 pr-4 text-right text-slate-500">
-              {c.no_aplica}
-            </td>
-          </tr>
+        {agruparClaves(filas).map((b) => (
+          <Fragment key={b.bloque}>
+            {RESOLUCIONES[resolucion].tieneUniversal !== false && (
+              <tr className="bg-sky-100 font-semibold text-azul">
+                <td colSpan={4} className="py-1 pl-2 pr-4">
+                  {b.bloque === 'universal' ? tituloBloque('universal', resolucion) : `Propios de ${servicio}`}
+                </td>
+              </tr>
+            )}
+            {b.claves.map((clave) => {
+              const c = datos[clave]
+              return (
+                <tr key={clave}>
+                  <td className="py-1 pl-2 pr-4 font-medium text-slate-600">
+                    {separarClave(clave).estandar.replace('Estándar de ', '')}
+                  </td>
+                  <td className="py-1 pr-4 text-right text-emerald-600">{conPorcentaje(c.cumple, c)}</td>
+                  <td className="py-1 pr-4 text-right text-red-600">{conPorcentaje(c.no_cumple, c)}</td>
+                  <td className="py-1 pr-4 text-right text-slate-500">{c.no_aplica}</td>
+                </tr>
+              )
+            })}
+          </Fragment>
         ))}
       </tbody>
     </table>

@@ -5,6 +5,7 @@ import { supabase } from '../lib/supabase'
 import { useAuth } from '../lib/auth'
 import { calcularAvance, type Avance, type Respuesta } from '../lib/calculos'
 import { obtenerCriterios, type Criterio } from '../lib/criterios'
+import { agruparEnBloques } from '../lib/bloques'
 import { Boton, Card, Modal, PageHeader, SelectorMultiple, Spinner } from '../components/ui/ui'
 import { RESOLUCIONES, RESOLUCION_KEYS, type ResolucionKey } from '../domain/resoluciones'
 
@@ -45,13 +46,11 @@ function colorDeEstandar(estandar: string) {
   return COLORES_ESTANDAR[estandar] ?? COLOR_ESTANDAR_DEFECTO
 }
 
-// Distinción visual universal (Cap. 5, "Todo los servicios") vs. propio del
-// Servicio elegido — independiente del color de cada Estándar, para que se
-// note de un vistazo cuál criterio aplica siempre y cuál es específico.
-const COLOR_UNIVERSAL = { badge: 'bg-slate-500', texto: 'text-slate-600', fondo: 'bg-slate-100', fondoItem: 'bg-slate-50' }
-const COLOR_PROPIO = { badge: 'bg-teal-600', texto: 'text-teal-700', fondo: 'bg-teal-50', fondoItem: 'bg-teal-50/50' }
+// Fondo del bloque "Todos los servicios" vs. el propio del servicio —
+// independiente del color de cada Estándar, que se repite en ambos.
+const COLOR_UNIVERSAL = { fondo: 'bg-slate-100', fondoItem: 'bg-slate-50' }
+const COLOR_PROPIO = { fondo: 'bg-teal-50', fondoItem: 'bg-teal-50/50' }
 type FiltroRespuestaValor = Respuesta | 'todos' | 'pendiente'
-type FiltroServicioValor = 'todos' | 'universal' | 'propio'
 type RespuestaLocal = { respuesta: Respuesta; observacion: string; respuestaId?: number }
 // Características de la auto-evaluación: lo que se diligencia al crearla.
 type Caracteristicas = {
@@ -496,30 +495,11 @@ export default function NuevaAutoevaluacion() {
     return calcularAvance(criterios.length, respMap)
   }, [criterios, respuestas])
 
-  const grupos = useMemo(() => {
-    const mapa = new Map<string, Criterio[]>()
-    for (const c of criterios) {
-      if (!mapa.has(c.estandar)) mapa.set(c.estandar, [])
-      mapa.get(c.estandar)!.push(c)
-    }
-    return Array.from(mapa.entries()).map(([clave, items], i) => {
-      // Subdivisión dentro de cada Estándar por Numeral Servicio (columna I):
-      // agrupa juntos los criterios universales (numeral "5") y los propios
-      // de cada servicio (ej. "6.2.17"), cuyo numeral siempre empieza con el
-      // Numeral Grupo del mismo criterio (derivado 1 a 1 al guardar en
-      // Catálogos, ver Catalogos.tsx) — así el subgrupo mostrado siempre
-      // coincide con su Numeral Grupo real.
-      const mapaSub = new Map<string, Criterio[]>()
-      for (const c of items) {
-        if (!mapaSub.has(c.numeral_servicio)) mapaSub.set(c.numeral_servicio, [])
-        mapaSub.get(c.numeral_servicio)!.push(c)
-      }
-      const subgrupos = Array.from(mapaSub.entries())
-        .map(([numeral, sitems]) => ({ numeral, items: sitems, esUniversal: sitems[0].esUniversal }))
-        .sort((a, b) => a.numeral.localeCompare(b.numeral, undefined, { numeric: true }))
-      return { clave, items, numero: i + 1, subgrupos }
-    })
-  }, [criterios])
+  const nombreServicio = servicioSeleccionado?.nombre ?? 'Propios del servicio'
+  const bloques = useMemo(
+    () => (resolucion ? agruparEnBloques(criterios, resolucion, nombreServicio) : []),
+    [criterios, resolucion, nombreServicio],
+  )
 
   // Descripción del servicio: colapsada por defecto con "Ver más/Ver menos"
   // (pedido 2026-09-03) en vez del scroll interno que tenía antes — el
@@ -528,14 +508,13 @@ export default function NuevaAutoevaluacion() {
   const [descripcionExpandida, setDescripcionExpandida] = useState(false)
   const [gruposColapsados, setGruposColapsados] = useState<Record<string, boolean>>({})
   const [filtroGrupo, setFiltroGrupo] = useState<Record<string, FiltroRespuestaValor>>({})
-  const [filtroServicioGrupo, setFiltroServicioGrupo] = useState<Record<string, FiltroServicioValor>>({})
+  const [bloquesColapsados, setBloquesColapsados] = useState<Record<string, boolean>>({})
 
   // Al entrar (o cambiar de servicio) los grupos arrancan contraídos — el
   // usuario los expande a demanda con los chips o "Expandir todo".
   useEffect(() => {
-    const todos: Record<string, boolean> = {}
-    for (const g of grupos) todos[g.clave] = true
-    setGruposColapsados(todos)
+    setBloquesColapsados({})
+    contraerTodo()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [criterios])
 
@@ -544,18 +523,21 @@ export default function NuevaAutoevaluacion() {
   }
 
   function expandirTodo() {
+    setBloquesColapsados({})
     setGruposColapsados({})
   }
 
   function contraerTodo() {
     const todos: Record<string, boolean> = {}
-    for (const g of grupos) todos[g.clave] = true
+    for (const b of bloques) for (const g of b.grupos) todos[g.clave] = true
     setGruposColapsados(todos)
   }
 
-  function irAGrupo(clave: string, numero: number) {
+  function irAGrupo(bloque: string, clave: string) {
+    setBloquesColapsados((prev) => ({ ...prev, [bloque]: false }))
     setGruposColapsados((prev) => ({ ...prev, [clave]: false }))
-    document.getElementById(`grupo-${numero}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    // Espera al render: si el bloque estaba contraído, el grupo aún no existe.
+    setTimeout(() => document.getElementById(`grupo-${clave}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }))
   }
 
   function filtrarItems(items: Criterio[], filtroRespuesta: FiltroRespuestaValor) {
@@ -655,13 +637,18 @@ export default function NuevaAutoevaluacion() {
         noAplica: avance.noAplica,
         diligenciados: avance.diligenciados,
         total: avance.total,
-        grupos: grupos.map((g) => ({
-          estandar: g.clave,
-          items: g.items.map((c) => ({
-            numeroMostrado: `${c.numeral_servicio}.${c.item ?? c.numero}`,
-            criterio: c.criterio,
-            respuesta: respuestas[c.id]?.respuesta ?? null,
-            observacion: respuestas[c.id]?.observacion ?? '',
+        resolucion: resolucion ? RESOLUCIONES[resolucion].label : '',
+        bloques: bloques.map((b) => ({
+          titulo: b.titulo && `${b.numeral}  ${b.titulo}`,
+          grupos: b.grupos.map((g) => ({
+            estandar: g.estandar,
+            titulo: b.titulo ? `${g.numero}  ${g.estandar}` : g.estandar,
+            items: g.items.map((c) => ({
+              numeroMostrado: numeroMostrado(c),
+              criterio: c.criterio,
+              respuesta: respuestas[c.id]?.respuesta ?? null,
+              observacion: respuestas[c.id]?.observacion ?? '',
+            })),
           })),
         })),
         logoUrl: `${import.meta.env.BASE_URL}images/logo_cacsb2.png`,
@@ -1105,23 +1092,46 @@ export default function NuevaAutoevaluacion() {
             </div>
           ) : (
             <div className="flex flex-col gap-2">
-              {grupos.map((g) => {
+              {bloques.map((b) => {
+                const bloqueColapsado = !!bloquesColapsados[b.clave]
+                const respondidas = b.grupos.reduce(
+                  (n, g) => n + g.items.filter((c) => !!respuestas[c.id]?.respuesta).length,
+                  0,
+                )
+                return (
+                  <section key={b.clave} className="flex flex-col gap-2 [&:not(:first-child)]:mt-3">
+                    {b.titulo && (
+                      <button
+                        onClick={() => setBloquesColapsados((prev) => ({ ...prev, [b.clave]: !bloqueColapsado }))}
+                        aria-expanded={!bloqueColapsado}
+                        className="flex w-full flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-azul px-3 py-2 text-left text-xs text-white hover:bg-azul2"
+                      >
+                        <span className="rounded bg-white/20 px-2 py-0.5 font-bold tabular-nums">{b.numeral}</span>
+                        <span className="text-sm font-semibold">{b.titulo}</span>
+                        <span className="text-white/80">
+                          {b.total} preguntas · {respondidas} diligenciadas · {b.total - respondidas} pendientes
+                        </span>
+                        <span className="ml-auto text-white/70">{bloqueColapsado ? 'Expandir' : 'Contraer'}</span>
+                      </button>
+                    )}
+                    {!bloqueColapsado && b.grupos.map((g) => {
             const colapsado = !!gruposColapsados[g.clave]
-            const color = colorDeEstandar(g.clave)
+            const color = colorDeEstandar(g.estandar)
             const diligenciados = g.items.filter((c) => !!respuestas[c.id]?.respuesta).length
             const pendientes = g.items.length - diligenciados
             const filtro = filtroGrupo[g.clave] ?? 'todos'
-            const filtroServicio = filtroServicioGrupo[g.clave] ?? 'todos'
+            const visibles = colapsado ? [] : filtrarItems(g.items, filtro)
+            const colorOrigen = b.clave === 'universal' ? COLOR_UNIVERSAL : COLOR_PROPIO
             return (
-              <div key={g.clave} id={`grupo-${g.numero}`} className="scroll-mt-24">
+              <div key={g.clave} id={`grupo-${g.clave}`} className="scroll-mt-24">
                 <div
                   className={`flex w-full flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg border-l-4 ${color.borde} ${color.fondo} px-2.5 py-1.5`}
                 >
-                  <button onClick={() => alternarGrupo(g.clave)} className="flex min-w-0 flex-1 items-center gap-2 text-left">
+                  <button onClick={() => alternarGrupo(g.clave)} className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 text-left">
                     <span className={`rounded ${color.badge} px-2 py-0.5 text-xs font-bold text-white`}>
                       {g.numero}
                     </span>
-                    <span className={`truncate text-xs font-semibold ${color.texto}`}>{g.clave}</span>
+                    <span className={`truncate text-xs font-semibold ${color.texto}`}>{g.estandar}</span>
                     <span className="hidden shrink-0 items-center gap-2 text-xs text-slate-500 sm:flex">
                       <span title="Total de preguntas">{g.items.length} preguntas</span>
                       <span className="text-emerald-600" title="Diligenciadas">
@@ -1135,17 +1145,6 @@ export default function NuevaAutoevaluacion() {
                   </button>
                   {!colapsado && (
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-                      {/* Sin concepto de "universal" (ej. ISO 9001) todos los
-                          criterios son siempre "propio" — el filtro no
-                          aportaría nada, se omite en vez de mostrar un chip
-                          que nunca trae resultados. */}
-                      {resolucion && RESOLUCIONES[resolucion].tieneUniversal !== false && (
-                        <FiltroServicio
-                          valor={filtroServicio}
-                          labelUniversal={RESOLUCIONES[resolucion].labelUniversal}
-                          onCambiar={(f) => setFiltroServicioGrupo((prev) => ({ ...prev, [g.clave]: f }))}
-                        />
-                      )}
                       <FiltroRespuestas
                         valor={filtro}
                         onCambiar={(f) => setFiltroGrupo((prev) => ({ ...prev, [g.clave]: f }))}
@@ -1155,46 +1154,32 @@ export default function NuevaAutoevaluacion() {
                 </div>
                 {!colapsado && (
                   <div className="mx-auto mt-1.5 flex max-w-4xl flex-col gap-2 pl-2">
-                    {g.subgrupos.map((sub) => {
-                      if (filtroServicio === 'universal' && !sub.esUniversal) return null
-                      if (filtroServicio === 'propio' && sub.esUniversal) return null
-                      const itemsFiltrados = filtrarItems(sub.items, filtro)
-                      if (itemsFiltrados.length === 0) return null
-                      const colorSub = sub.esUniversal ? COLOR_UNIVERSAL : COLOR_PROPIO
-                      return (
-                        <div key={sub.numeral} className={`flex flex-col gap-2 rounded-lg p-2 ${colorSub.fondo}`}>
-                          <div className="flex items-center gap-2 pl-1">
-                            <span className={`rounded px-1.5 py-0.5 text-[11px] font-bold tabular-nums text-white ${colorSub.badge}`}>
-                              {sub.numeral}
-                            </span>
-                            <span className={`text-[11px] font-semibold ${colorSub.texto}`}>
-                              {sub.esUniversal
-                                ? `${resolucion ? RESOLUCIONES[resolucion].labelUniversal : ''} · Todo los servicios`
-                                : `Propio de ${servicioSeleccionado?.nombre ?? 'este servicio'}`}
-                            </span>
-                            <span className="text-[11px] font-medium text-slate-400">
-                              {itemsFiltrados.length} de {sub.items.length}
-                            </span>
-                          </div>
-                          {itemsFiltrados.map((c) => (
-                            <FilaCriterio
-                              key={c.id}
-                              criterio={c}
-                              color={color}
-                              colorOrigen={colorSub}
-                              respuesta={respuestas[c.id]}
-                              soloLectura={estado === 'finalizada'}
-                              guardando={guardando === c.id}
-                              onResponder={(r) => responder(c.id, r)}
-                              onObservacion={(obs) => guardarObservacion(c.id, obs)}
-                            />
-                          ))}
-                        </div>
-                      )
-                    })}
+                    <div className={`flex flex-col gap-2 rounded-lg p-2 ${colorOrigen.fondo}`}>
+                      {filtro !== 'todos' && (
+                        <span className="pl-1 text-[11px] font-medium text-slate-500">
+                          {visibles.length} de {g.items.length}
+                        </span>
+                      )}
+                      {visibles.map((c) => (
+                        <FilaCriterio
+                          key={c.id}
+                          criterio={c}
+                          color={color}
+                          fondoItem={colorOrigen.fondoItem}
+                          respuesta={respuestas[c.id]}
+                          soloLectura={estado === 'finalizada'}
+                          guardando={guardando === c.id}
+                          onResponder={(r) => responder(c.id, r)}
+                          onObservacion={(obs) => guardarObservacion(c.id, obs)}
+                        />
+                      ))}
+                    </div>
                   </div>
                 )}
               </div>
+                )
+              })}
+                  </section>
                 )
               })}
             </div>
@@ -1301,63 +1286,37 @@ export default function NuevaAutoevaluacion() {
                   </button>
                 </div>
               </div>
-              <div className="grid max-h-60 grid-cols-1 gap-1 overflow-y-auto pr-1">
-                {grupos.map((g) => {
-                  const color = colorDeEstandar(g.clave)
-                  return (
-                    <button
-                      key={g.clave}
-                      onClick={() => irAGrupo(g.clave, g.numero)}
-                      className={`flex items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-[11px] font-medium ${color.fondo} ${color.texto} hover:opacity-75`}
-                      title={g.clave}
-                    >
-                      <span className={`flex h-4 w-4 shrink-0 items-center justify-center rounded ${color.badge} text-[9px] font-bold text-white`}>
-                        {g.numero}
+              <div className="grid max-h-80 grid-cols-1 gap-1 overflow-y-auto pr-1">
+                {bloques.map((b) => (
+                  <div key={b.clave} className="grid grid-cols-1 gap-1">
+                    {b.titulo && (
+                      <span className="mt-1 truncate text-[11px] font-bold text-azul" title={b.titulo}>
+                        {b.numeral} · {b.titulo}
                       </span>
-                      <span className="truncate">{g.clave.replace('Estándar de ', '')}</span>
-                    </button>
-                  )
-                })}
+                    )}
+                    {b.grupos.map((g) => {
+                      const color = colorDeEstandar(g.estandar)
+                      return (
+                        <button
+                          key={g.clave}
+                          onClick={() => irAGrupo(b.clave, g.clave)}
+                          className={`flex items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-[11px] font-medium ${color.fondo} ${color.texto} hover:opacity-75`}
+                          title={g.estandar}
+                        >
+                          <span className={`flex h-4 min-w-4 shrink-0 items-center justify-center rounded px-0.5 ${color.badge} text-[9px] font-bold tabular-nums text-white`}>
+                            {g.numero}
+                          </span>
+                          <span className="truncate">{g.estandar.replace('Estándar de ', '')}</span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                ))}
               </div>
             </div>
           </div>
         </aside>
       </div>
-    </div>
-  )
-}
-
-function FiltroServicio({
-  valor,
-  labelUniversal,
-  onCambiar,
-}: {
-  valor: FiltroServicioValor
-  labelUniversal: string
-  onCambiar: (f: FiltroServicioValor) => void
-}) {
-  const opciones: { valor: FiltroServicioValor; label: string; activo: string }[] = [
-    { valor: 'todos', label: 'Todos', activo: 'bg-slate-700 text-white' },
-    { valor: 'universal', label: `${labelUniversal} · Todo los servicios`, activo: COLOR_UNIVERSAL.badge + ' text-white' },
-    { valor: 'propio', label: 'Propio del servicio', activo: COLOR_PROPIO.badge + ' text-white' },
-  ]
-  return (
-    <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-      <span className="text-[11px] font-medium text-slate-500">Servicio:</span>
-      {opciones.map((o) => (
-        <button
-          key={o.valor}
-          onClick={(e) => {
-            e.stopPropagation()
-            onCambiar(o.valor)
-          }}
-          className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors ${
-            valor === o.valor ? o.activo : 'border border-slate-200 bg-white text-slate-500 hover:bg-slate-50'
-          }`}
-        >
-          {o.label}
-        </button>
-      ))}
     </div>
   )
 }
@@ -1411,10 +1370,16 @@ function renderCriterioTexto(texto: string) {
   return partes.map((parte, i) => <p key={i}>{parte}</p>)
 }
 
+// Si el Item ya trae el Numeral Servicio como prefijo (caso ISO 9001, ej.
+// "8.2.1 a)"), no se repite (evitar "8.8.2.1 a)").
+function numeroMostrado(c: Criterio) {
+  return c.item && c.item.startsWith(`${c.numeral_servicio}.`) ? c.item : `${c.numeral_servicio}.${c.item ?? c.numero}`
+}
+
 function FilaCriterio({
   criterio,
   color,
-  colorOrigen,
+  fondoItem,
   respuesta,
   soloLectura,
   guardando,
@@ -1423,7 +1388,7 @@ function FilaCriterio({
 }: {
   criterio: Criterio
   color: { borde: string; fondo: string; texto: string; badge: string }
-  colorOrigen: { badge: string; texto: string; fondo: string; fondoItem: string }
+  fondoItem: string
   respuesta?: RespuestaLocal
   soloLectura: boolean
   guardando: boolean
@@ -1445,7 +1410,7 @@ function FilaCriterio({
         ? 'bg-red-50/50'
         : respuesta?.respuesta === 'no_aplica'
           ? 'bg-slate-50'
-          : colorOrigen.fondoItem
+          : fondoItem
 
   return (
     <div className={`rounded-xl border border-slate-300 ${tintFondo} p-2.5 shadow-sm transition-shadow hover:shadow-md`}>
@@ -1453,11 +1418,7 @@ function FilaCriterio({
         <span
           className={`mt-0.5 flex h-5 shrink-0 items-center justify-center rounded-md px-1.5 text-[11px] font-bold tabular-nums text-white ${color.badge}`}
         >
-          {/* Si el Item ya trae el Numeral Servicio como prefijo (caso
-              ISO 9001, ej. "8.2.1 a)"), no se repite (evitar "8.8.2.1 a)"). */}
-          {criterio.item && criterio.item.startsWith(`${criterio.numeral_servicio}.`)
-            ? criterio.item
-            : `${criterio.numeral_servicio}.${criterio.item ?? criterio.numero}`}
+          {numeroMostrado(criterio)}
         </span>
         <div className="flex-1 space-y-2 text-xs leading-relaxed text-slate-700">{renderCriterioTexto(criterio.criterio)}</div>
       </div>
