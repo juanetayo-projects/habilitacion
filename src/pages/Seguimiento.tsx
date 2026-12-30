@@ -177,7 +177,7 @@ export default function Seguimiento() {
       />
       <FilterBar>
         <label className="text-xs">
-          <span className="mb-1 block font-medium text-slate-600">Autoevaluación</span>
+          <span className="mb-1 block font-medium text-slate-600">Grupo de Autoevaluación</span>
           <select value={id ?? ''} onChange={(e) => navigate(`/seguimiento/${e.target.value}`)} className="campo">
             {procesos.map((p) => (
               <option key={p.id} value={p.id}>
